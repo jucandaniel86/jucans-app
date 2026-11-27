@@ -1,63 +1,106 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  onBeforeRouteLeave,
+  RouterLink,
+  useRoute,
+  useRouter,
+  type LocationQueryRaw,
+} from 'vue-router'
 
 import RecipeCard from '@/components/recipe/RecipeCard.vue'
 import AppButton from '@/components/ui/AppButton.vue'
-import { authorsApi } from '@/services/authorsApi'
-import type { Author } from '@/types/authors'
-import { dietsApi } from '@/services/dietsApi'
-import type { DailyStructureConfig } from '@/types/diets'
 import { foodApi } from '@/services/foodApi'
 import { useAuthStore } from '@/stores/auth'
-import type { FoodTag, PaginationMeta, RecipeSummary } from '@/types/food'
+import { useRecipeFavoritesStore } from '@/stores/recipeFavorites'
+import type { PaginationMeta, RecipeFilterConfig, RecipeSort, RecipeSummary } from '@/types/food'
+
+type QueryUpdateSource = 'search' | 'filters' | 'pagination' | 'sort'
+type FilterGroup = 'tags' | 'structure' | 'author'
+
+const sortOptions: { value: RecipeSort; label: string }[] = [
+  { value: 'favorites_first', label: 'Favoritele primele' },
+  { value: 'orders_desc', label: 'Cele mai comandate' },
+  { value: 'orders_asc', label: 'Cele mai puțin comandate' },
+  { value: 'views_desc', label: 'Cele mai vizualizate' },
+  { value: 'views_asc', label: 'Cele mai puțin vizualizate' },
+  { value: 'name_asc', label: 'Nume A–Z' },
+  { value: 'name_desc', label: 'Nume Z–A' },
+  { value: 'recent', label: 'Adăugate recent' },
+]
+const defaultSort: RecipeSort = 'orders_desc'
 
 const authStore = useAuthStore()
 const route = useRoute()
 const router = useRouter()
-const tags = ref<FoodTag[]>([])
-const authors = ref<Author[]>([])
-const tagsError = ref(false)
-const authorsError = ref(false)
-const advancedOpen = ref(false)
-const dailyStructures = ref<DailyStructureConfig[]>([])
-const structuresError = ref(false)
+const listingName = route.name
+const favoritesOnly = listingName === 'recipe-favorites'
+const favorites = useRecipeFavoritesStore()
+const availableSortOptions = favoritesOnly
+  ? sortOptions.filter((option) => option.value !== 'favorites_first')
+  : sortOptions
+const filterConfig = ref<RecipeFilterConfig>()
+const filterConfigError = ref(false)
 const recipes = ref<RecipeSummary[]>([])
 const pagination = ref<PaginationMeta | null>(null)
-const search = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const routeSearch = computed(() => (typeof route.query.q === 'string' ? route.query.q : ''))
+const search = ref(routeSearch.value)
+const searchTerm = computed(() => search.value.trim())
+const routeSearchTerm = computed(() => routeSearch.value.trim())
+const sortDialog = ref<HTMLDialogElement | null>(null)
+const filterDialog = ref<HTMLDialogElement | null>(null)
+const filterTitle = ref<HTMLHeadingElement | null>(null)
+const filterGroup = ref<FilterGroup>()
+const draftFilters = ref<{ tags: number[]; structure?: number; author?: number }>({ tags: [] })
+const selectedSort = computed(() => {
+  const sort = route.query.sort
+  if (sort === 'name') return 'name_asc'
+  if (sort === 'newest') return 'recent'
+  return availableSortOptions.find((option) => option.value === sort)?.value ?? defaultSort
+})
+const displayedSearch = ref('')
+const initialLoading = ref(true)
 const loading = ref(true)
 const loadingMore = ref(false)
+const needsFavoriteRefresh = ref(false)
 const error = ref('')
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
 let requestSequence = 0
+let filterConfigSequence = 0
 let syncingRoute = false
+let interruptedLoad = false
+let pendingQueryUpdate: { path: string; source: QueryUpdateSource } | undefined
 let disposed = false
 let restoring = true
 let loadedFilters = ''
 let scrollFrame = 0
-const savedList = window.history.state?.recipeList
-const initialListState = savedList?.path === route.fullPath ? savedList : null
-advancedOpen.value = initialListState?.advancedOpen === true
 let filtersReady: Promise<unknown> = Promise.resolve()
 
 const requestedPage = computed(() => {
   const page = Number(route.query.page)
   return Number.isSafeInteger(page) && page > 0 ? page : 1
 })
-const filterKey = computed(() => JSON.stringify({ ...route.query, page: undefined }))
+const filterKey = computed(() =>
+  JSON.stringify({
+    ...route.query,
+    q: routeSearchTerm.value || undefined,
+    sort: selectedSort.value === defaultSort ? undefined : selectedSort.value,
+    page: undefined,
+  }),
+)
 
 function saveListPosition(): void {
   if (
     disposed ||
     restoring ||
-    route.name !== 'recipes' ||
+    route.name !== listingName ||
     window.history.state?.current !== route.fullPath
   )
     return
   window.history.replaceState(
     {
       ...window.history.state,
-      recipeList: { path: route.fullPath, top: window.scrollY, advancedOpen: advancedOpen.value },
+      recipeList: { path: route.fullPath, top: window.scrollY },
     },
     '',
   )
@@ -67,17 +110,17 @@ function trackScroll(): void {
   scrollFrame = requestAnimationFrame(saveListPosition)
 }
 async function restoreListPosition(top: number, sequence: number): Promise<void> {
+  const path = route.fullPath
   await filtersReady
   await nextTick()
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-  if (disposed || sequence !== requestSequence || route.name !== 'recipes') return
-  window.scrollTo({ top, left: 0, behavior: 'instant' })
+  if (disposed || sequence !== requestSequence || route.fullPath !== path) return
+  if (searchTerm.value === routeSearchTerm.value) {
+    window.scrollTo({ top, left: 0, behavior: 'instant' })
+  }
   restoring = false
   saveListPosition()
 }
-watch(advancedOpen, saveListPosition)
-
-const searchTerm = computed(() => search.value.trim())
 const selectedTags = computed(() => [
   ...new Set(
     (typeof route.query.tags === 'string' ? route.query.tags : '')
@@ -94,209 +137,406 @@ const selectedAuthor = computed(() => {
   const id = Number(route.query.author_id)
   return Number.isInteger(id) && id > 0 ? id : undefined
 })
-const authorName = computed(
+const activeFilterCount = computed(
   () =>
-    authors.value.find((author) => author.id === selectedAuthor.value)?.name ??
-    recipes.value.find((recipe) => recipe.author?.id === selectedAuthor.value)?.author?.name ??
-    `#${selectedAuthor.value}`,
+    selectedTags.value.length +
+    Number(selectedStructure.value !== undefined) +
+    Number(selectedAuthor.value !== undefined),
 )
-const hasFilters = computed(() =>
-  Boolean(
-    searchTerm.value ||
-    selectedTags.value.length ||
-    selectedStructure.value ||
-    selectedAuthor.value,
-  ),
-)
+const filterGroups = computed(() => {
+  const { tags: tagIds, structure, author } = draftFilters.value
+  const structures = filterConfig.value?.daily_structures ?? []
+  const authors = filterConfig.value?.authors ?? []
+  return {
+    tags: {
+      label: 'Tags',
+      summary: tagIds.length ? String(tagIds.length) : 'Toate',
+      allLabel: 'Toate tagurile',
+      options: filterConfig.value?.tags ?? [],
+    },
+    structure: {
+      label: 'Tip masă',
+      summary:
+        structure === undefined
+          ? 'Toate'
+          : (structures.find((item) => item.id === structure)?.name ?? `#${structure}`),
+      allLabel: 'Toate mesele',
+      options: structures,
+    },
+    author: {
+      label: 'Autor',
+      summary:
+        author === undefined
+          ? 'Toți'
+          : (authors.find((item) => item.id === author)?.name ??
+            recipes.value.find((recipe) => recipe.author?.id === author)?.author?.name ??
+            `#${author}`),
+      allLabel: 'Toți autorii',
+      options: authors,
+    },
+  }
+})
+const activeFilterGroup = computed(() => filterGroup.value && filterGroups.value[filterGroup.value])
+const hasFilters = computed(() => Boolean(displayedSearch.value || activeFilterCount.value))
 const total = computed(() => pagination.value?.total ?? 0)
 const canLoadMore = computed(() =>
-  Boolean(pagination.value && pagination.value.current_page < pagination.value.last_page),
+  favoritesOnly
+    ? recipes.value.length < total.value
+    : Boolean(pagination.value && pagination.value.current_page < pagination.value.last_page),
 )
 const resultLabel = computed(() => {
   const noun = total.value === 1 ? 'rețetă' : 'rețete'
-  return searchTerm.value
-    ? `${total.value} ${noun} pentru „${searchTerm.value}”`
+  return displayedSearch.value
+    ? `${total.value} ${noun} pentru „${displayedSearch.value}”`
     : `${total.value} ${noun}`
 })
 
-async function loadRecipes(page = requestedPage.value, append = false): Promise<void> {
+async function loadRecipes(
+  page = requestedPage.value,
+  mode: 'restore' | 'search' | 'append' = 'restore',
+): Promise<boolean> {
   const sequence = ++requestSequence
-
-  if (append) loadingMore.value = true
-  else loading.value = true
-  error.value = ''
+  const append = mode === 'append'
+  const path = route.fullPath
   const key = filterKey.value
-  const saved = window.history.state?.recipeList
-  const listState = saved?.path === route.fullPath ? saved : null
-  const top = Number(listState?.top ?? 0)
-  if (!append) {
-    restoring = true
-    if (listState) advancedOpen.value = listState.advancedOpen === true
+  const query = routeSearchTerm.value
+  const filters = {
+    search: query || undefined,
+    tags: selectedTags.value,
+    dailyStructure: selectedStructure.value,
+    authorId: selectedAuthor.value,
+    sort: selectedSort.value,
+    favoritesOnly,
   }
+  const favoriteMutation = favorites.lastMutation
+  const usesFavorites = favoritesOnly || filters.sort === 'favorites_first'
+  const isCurrent = () =>
+    sequence === requestSequence &&
+    path === route.fullPath &&
+    query === searchTerm.value &&
+    (!usesFavorites || favoriteMutation === favorites.lastMutation)
+
+  interruptedLoad = false
+  loadingMore.value = append
+  loading.value = !append
+  error.value = ''
+  const saved = window.history.state?.recipeList
+  const listState = mode === 'restore' && saved?.path === route.fullPath ? saved : null
+  const top = Number(listState?.top ?? 0)
+  restoring = mode === 'restore'
 
   try {
-    // Rebuild all visible pages on history navigation, then restore the viewport.
+    // Stage all requested pages so a stale or failed refresh cannot replace the displayed list.
+    // A removal can leave the last loaded page partly filled. Replace that suffix on append.
+    const prefixLength = (page - 1) * (pagination.value?.per_page ?? 0)
+    const nextRecipes = append ? recipes.value.slice(0, prefixLength) : []
+    let nextPagination = pagination.value
     for (let current = append ? page : 1; current <= page; current++) {
-      const response = await foodApi.listRecipes({
-        search: searchTerm.value || undefined,
-        tags: selectedTags.value,
-        dailyStructure: selectedStructure.value,
-        authorId: selectedAuthor.value,
-        page: current,
-      })
+      const response = await foodApi.listRecipes({ ...filters, page: current })
+      if (!isCurrent()) return false
 
-      if (sequence !== requestSequence) return
-
-      recipes.value = append || current > 1 ? [...recipes.value, ...response.data] : response.data
-      pagination.value = response.meta
-      loadedFilters = key
+      nextRecipes.push(...response.data)
+      nextPagination = response.meta
       if (current >= response.meta.last_page) break
     }
+    recipes.value = nextRecipes
+    pagination.value = nextPagination
+    displayedSearch.value = query
+    loadedFilters = key
+    needsFavoriteRefresh.value = false
+    return true
   } catch {
-    if (sequence === requestSequence) {
-      error.value = 'Nu am putut încărca rețetele.'
-      if (!append) {
-        recipes.value = []
-        pagination.value = null
-      }
-    }
+    if (isCurrent()) error.value = 'Nu am putut încărca rețetele.'
+    return false
   } finally {
     if (sequence === requestSequence) {
       loading.value = false
       loadingMore.value = false
-      if (!append) await restoreListPosition(top, sequence)
+      const current = isCurrent()
+      if (current) initialLoading.value = false
+      else interruptedLoad = true
+      if (restoring && current) await restoreListPosition(top, sequence)
+      else {
+        restoring = false
+        saveListPosition()
+      }
     }
   }
 }
 
 async function loadMore(): Promise<void> {
-  if (loading.value || loadingMore.value || !canLoadMore.value) return
-  const path = route.fullPath
-  const page = (pagination.value?.current_page ?? 0) + 1
-  await loadRecipes(page, true)
   if (
+    loading.value ||
+    loadingMore.value ||
+    needsFavoriteRefresh.value ||
+    !canLoadMore.value ||
+    loadedFilters !== filterKey.value ||
+    searchTerm.value !== routeSearchTerm.value
+  )
+    return
+  const path = route.fullPath
+  const meta = pagination.value
+  if (!meta) return
+  const page = favoritesOnly
+    ? Math.floor(recipes.value.length / meta.per_page) + 1
+    : meta.current_page + 1
+  const loaded = await loadRecipes(page, 'append')
+  if (
+    !loaded ||
     disposed ||
-    error.value ||
-    route.name !== 'recipes' ||
+    route.name !== listingName ||
     route.fullPath !== path ||
+    searchTerm.value !== routeSearchTerm.value ||
     pagination.value?.current_page !== page
   )
     return
-  await router.replace({
-    query: { ...route.query, page: String(pagination.value?.current_page ?? 1) },
-  })
+  await replaceListQuery({ ...route.query, page: String(page) }, 'pagination')
   saveListPosition()
 }
 
-function updateFilters(
-  query = searchTerm.value,
-  ids = selectedTags.value,
-  structure: number | null | undefined = selectedStructure.value,
-  author: number | null | undefined = selectedAuthor.value,
-): void {
-  if (
-    requestedPage.value === 1 &&
-    query === (route.query.q ?? '') &&
-    ids.join(',') === (route.query.tags ?? '') &&
-    String(structure ?? '') === (route.query.daily_structure ?? '') &&
-    String(author ?? '') === (route.query.author_id ?? '')
-  ) {
-    void loadRecipes()
-    return
+async function replaceListQuery(query: LocationQueryRaw, source: QueryUpdateSource): Promise<void> {
+  const location = { query }
+  const update = { path: router.resolve(location).fullPath, source }
+  pendingQueryUpdate = update
+  try {
+    await router.replace(location)
+  } finally {
+    if (pendingQueryUpdate === update) pendingQueryUpdate = undefined
   }
-  void router.replace({
-    query: {
+}
+
+function selectSort(sort: RecipeSort): void {
+  sortDialog.value?.close()
+  if (sort === selectedSort.value) return
+
+  window.clearTimeout(debounceTimer)
+  debounceTimer = undefined
+  void replaceListQuery(
+    {
       ...route.query,
-      q: query || undefined,
+      q: searchTerm.value || undefined,
+      sort: sort === defaultSort ? undefined : sort,
+      page: undefined,
+    },
+    'sort',
+  )
+}
+
+async function openFilters(): Promise<void> {
+  draftFilters.value = {
+    tags: [...selectedTags.value],
+    structure: selectedStructure.value,
+    author: selectedAuthor.value,
+  }
+  filterGroup.value = undefined
+  await nextTick()
+  filterDialog.value?.showModal()
+}
+
+async function showFilterGroup(group?: FilterGroup): Promise<void> {
+  filterGroup.value = group
+  await nextTick()
+  filterTitle.value?.focus({ preventScroll: true })
+}
+
+function isDraftSelected(id?: number): boolean {
+  const group = filterGroup.value
+  if (!group) return false
+  if (group !== 'tags') return draftFilters.value[group] === id
+  return id === undefined
+    ? draftFilters.value.tags.length === 0
+    : draftFilters.value.tags.includes(id)
+}
+
+function toggleDraftOption(id?: number): void {
+  const group = filterGroup.value
+  if (!group) return
+  const draft = draftFilters.value
+  if (group !== 'tags') {
+    draft[group] = draft[group] === id ? undefined : id
+  } else if (id === undefined) {
+    draft.tags = []
+  } else {
+    draft.tags = draft.tags.includes(id)
+      ? draft.tags.filter((tag) => tag !== id)
+      : [...draft.tags, id]
+  }
+}
+
+function applyFilters(): void {
+  filterDialog.value?.close()
+  const { tags: ids, structure, author } = draftFilters.value
+  if (
+    ids.length === selectedTags.value.length &&
+    ids.every((id) => selectedTags.value.includes(id)) &&
+    structure === selectedStructure.value &&
+    author === selectedAuthor.value
+  )
+    return
+
+  window.clearTimeout(debounceTimer)
+  debounceTimer = undefined
+  void replaceListQuery(
+    {
+      ...route.query,
+      q: searchTerm.value || undefined,
       tags: ids.length ? ids.join(',') : undefined,
       daily_structure: structure ? String(structure) : undefined,
       author_id: author ? String(author) : undefined,
       page: undefined,
     },
-  })
-}
-
-function toggleTag(id: number): void {
-  window.clearTimeout(debounceTimer)
-  updateFilters(
-    searchTerm.value,
-    selectedTags.value.includes(id)
-      ? selectedTags.value.filter((selected) => selected !== id)
-      : [...selectedTags.value, id],
+    'filters',
   )
 }
 
-function resetFilters(): void {
-  window.clearTimeout(debounceTimer)
-  search.value = ''
-  updateFilters('', [], null, null)
+function applySearch(): void {
+  debounceTimer = undefined
+  const query = searchTerm.value
+  if (query === routeSearchTerm.value) {
+    // A draft that reverted can leave a navigation load unfinished.
+    if (
+      needsFavoriteRefresh.value ||
+      (interruptedLoad &&
+        (loadedFilters !== filterKey.value ||
+          pagination.value?.current_page !== requestedPage.value))
+    )
+      void loadRecipes(requestedPage.value, 'search')
+    return
+  }
+  void replaceListQuery({ ...route.query, q: query || undefined, page: undefined }, 'search')
 }
 
 watch(
   search,
   () => {
     if (syncingRoute) return
-    requestSequence++
-    loading.value = true
     window.clearTimeout(debounceTimer)
-    debounceTimer = window.setTimeout(() => updateFilters(), 350)
+    debounceTimer = window.setTimeout(applySearch, 350)
   },
   { flush: 'sync' },
 )
 
 watch(
   () => route.fullPath,
-  () => {
-    if (route.name !== 'recipes') return
-    window.clearTimeout(debounceTimer)
-    syncingRoute = true
-    search.value = typeof route.query.q === 'string' ? route.query.q : ''
-    syncingRoute = false
-    if (loadedFilters === filterKey.value && pagination.value?.current_page === requestedPage.value)
+  (path) => {
+    if (route.name !== listingName) return
+    const source = pendingQueryUpdate?.path === path ? pendingQueryUpdate.source : undefined
+    if (source === 'pagination') return
+    if (source && searchTerm.value !== routeSearchTerm.value) {
+      if (debounceTimer === undefined) applySearch()
       return
-    void loadRecipes()
+    }
+    window.clearTimeout(debounceTimer)
+    debounceTimer = undefined
+    if (!source) {
+      syncingRoute = true
+      search.value = routeSearch.value
+      syncingRoute = false
+    }
+    if (
+      source !== 'sort' &&
+      source !== 'filters' &&
+      !needsFavoriteRefresh.value &&
+      loadedFilters === filterKey.value &&
+      pagination.value?.current_page === requestedPage.value
+    ) {
+      requestSequence++
+      interruptedLoad = false
+      loading.value = false
+      loadingMore.value = false
+      restoring = false
+      error.value = ''
+      const saved = window.history.state?.recipeList
+      if (!source && saved?.path === path) {
+        restoring = true
+        void restoreListPosition(Number(saved.top ?? 0), requestSequence)
+      } else {
+        saveListPosition()
+      }
+      return
+    }
+    void loadRecipes(requestedPage.value, source ? 'search' : 'restore')
   },
 )
 
-async function loadTags(): Promise<void> {
-  tagsError.value = false
+async function loadFilterConfig(): Promise<void> {
+  const sequence = ++filterConfigSequence
+  filterConfigError.value = false
   try {
-    tags.value = (await foodApi.listTags()).data
+    const { recipe_filters } = await foodApi.getConfig({ recipeFilters: true, favoritesOnly })
+    if (disposed || sequence !== filterConfigSequence) return
+    filterConfig.value = recipe_filters
+    filterConfigError.value = recipe_filters === undefined
   } catch {
-    tagsError.value = true
-  }
-}
-async function loadStructures(): Promise<void> {
-  structuresError.value = false
-  try {
-    dailyStructures.value = (await dietsApi.getDailyStructureConfig()).data
-  } catch {
-    structuresError.value = true
+    if (!disposed && sequence === filterConfigSequence) filterConfigError.value = true
   }
 }
 
-function filterStructure(id: number | null): void {
-  window.clearTimeout(debounceTimer)
-  updateFilters(searchTerm.value, selectedTags.value, id)
-}
+function removeFavoriteFromResults(recipeId: number): boolean {
+  const meta = pagination.value
+  if (!meta) return false
 
-function filterAuthor(id: number | null): void {
-  window.clearTimeout(debounceTimer)
-  updateFilters(searchTerm.value, selectedTags.value, selectedStructure.value, id)
-}
+  const remaining = recipes.value.filter((recipe) => recipe.id !== recipeId)
+  if (remaining.length === recipes.value.length) return false
 
-async function loadAuthors(): Promise<void> {
-  authorsError.value = false
-  try {
-    authors.value = (await authorsApi.list()).data
-  } catch {
-    authorsError.value = true
+  const total = Math.max(0, meta.total - 1)
+  const lastPage = Math.max(1, Math.ceil(total / meta.per_page))
+  recipes.value = remaining
+  pagination.value = {
+    ...meta,
+    total,
+    last_page: lastPage,
+    current_page: Math.min(meta.current_page, lastPage),
+    from: remaining.length ? 1 : null,
+    to: remaining.length || null,
   }
+  return true
 }
+
+watch(
+  () => favorites.lastMutation,
+  (mutation) => {
+    if (!mutation || !requestSequence || disposed || route.name !== listingName) return
+    if (!favoritesOnly && selectedSort.value !== 'favorites_first') return
+
+    if (favoritesOnly) void loadFilterConfig()
+
+    if (favoritesOnly && !mutation.isFavorite) {
+      const removed = removeFavoriteFromResults(mutation.recipeId)
+      if (
+        pagination.value &&
+        loadedFilters === filterKey.value &&
+        !needsFavoriteRefresh.value &&
+        !loading.value
+      ) {
+        if (removed) {
+          const lastPage = pagination.value.last_page
+          if (loadingMore.value) {
+            requestSequence++
+            loadingMore.value = false
+            void loadMore()
+          } else if (requestedPage.value > lastPage) {
+            void replaceListQuery(
+              { ...route.query, page: lastPage > 1 ? String(lastPage) : undefined },
+              'pagination',
+            )
+          }
+          return
+        }
+        if (!loadingMore.value && !canLoadMore.value) return
+      }
+    }
+
+    // Rebuild the loaded prefix when a favorite changes its position across page boundaries.
+    needsFavoriteRefresh.value = true
+    if (searchTerm.value === routeSearchTerm.value) void loadRecipes(requestedPage.value, 'search')
+  },
+  { flush: 'sync' },
+)
 
 onMounted(() => {
   window.addEventListener('scroll', trackScroll, { passive: true })
-  filtersReady = Promise.all([loadAuthors(), loadTags(), loadStructures()])
+  filtersReady = loadFilterConfig()
   void loadRecipes()
 })
 onBeforeRouteLeave(() => {
@@ -317,10 +557,10 @@ onBeforeUnmount(() => {
     <header class="recipes-page__header">
       <div>
         <p>Food</p>
-        <h1>Rețetele noastre</h1>
+        <h1>{{ favoritesOnly ? 'Rețete favorite' : 'Rețetele noastre' }}</h1>
       </div>
       <RouterLink
-        v-if="authStore.user?.is_admin"
+        v-if="!favoritesOnly && authStore.user?.is_admin"
         class="recipes-page__add"
         :to="{ name: 'recipe-create' }"
         aria-label="Adaugă rețetă"
@@ -340,127 +580,45 @@ onBeforeUnmount(() => {
       />
     </label>
 
-    <div
-      v-if="!advancedOpen && (selectedTags.length || selectedStructure || selectedAuthor)"
-      class="recipes-page__filters recipes-page__active"
-      aria-label="Filtre active"
-    >
-      <button
-        v-for="id in selectedTags"
-        :key="`tag-${id}`"
-        type="button"
-        :aria-label="`Elimină filtrul ${tags.find((tag) => tag.id === id)?.name ?? `Tag #${id}`}`"
-        @click="toggleTag(id)"
-      >
-        {{ tags.find((tag) => tag.id === id)?.name ?? `Tag #${id}` }}
-        <span aria-hidden="true">×</span>
-      </button>
-      <button
-        v-if="selectedStructure"
-        type="button"
-        aria-label="Elimină filtrul de tip masă"
-        @click="filterStructure(null)"
-      >
-        {{
-          dailyStructures.find((item) => item.id === selectedStructure)?.name ??
-          `Tip masă #${selectedStructure}`
-        }}
-        <span aria-hidden="true">×</span>
-      </button>
-      <button
-        v-if="selectedAuthor"
-        type="button"
-        :aria-label="`Elimină filtrul ${authorName}`"
-        @click="filterAuthor(null)"
-      >
-        {{ authorName }} <span aria-hidden="true">×</span>
-      </button>
-    </div>
-
     <div class="recipes-page__toolbar">
-      <p v-if="pagination && !loading" class="recipes-page__count" aria-live="polite">
-        {{ resultLabel }}
+      <button
+        type="button"
+        class="recipes-page__toolbar-button"
+        aria-haspopup="dialog"
+        aria-controls="recipe-sort-dialog"
+        @click="sortDialog?.showModal()"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M8 5v14m-4-4 4 4 4-4m4 4V5m-4 4 4-4 4 4" />
+        </svg>
+        Sortare
+        <svg class="recipes-page__sort-chevron" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="recipes-page__toolbar-button"
+        aria-haspopup="dialog"
+        aria-controls="recipe-filter-dialog"
+        :aria-label="activeFilterCount ? `Filtre, ${activeFilterCount} active` : undefined"
+        @click="openFilters"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 5h16l-6 7v5l-4 2v-7L4 5Z" />
+        </svg>
+        Filtre
+        <span v-if="activeFilterCount" class="recipes-page__count-badge" aria-hidden="true">
+          {{ activeFilterCount }}
+        </span>
+      </button>
+      <p v-if="pagination" class="recipes-page__count" aria-live="polite">
+        <span class="recipes-page__count-badge">{{ total }}</span>
+        {{ resultLabel.slice(String(total).length + 1) }}
       </p>
-
-      <button
-        type="button"
-        class="recipes-page__advanced-toggle"
-        :aria-expanded="advancedOpen"
-        aria-controls="recipe-advanced-filters"
-        @click="advancedOpen = !advancedOpen"
-      >
-        Filtrare avansată <span aria-hidden="true">{{ advancedOpen ? '⌃' : '⌄' }}</span>
-      </button>
-    </div>
-    <div v-show="advancedOpen" id="recipe-advanced-filters" class="recipes-page__advanced">
-      <h2>Tags</h2>
-      <div class="recipes-page__filters" aria-label="Filtrează după taguri">
-        <button
-          type="button"
-          :aria-pressed="selectedTags.length === 0"
-          @click="updateFilters(searchTerm, [])"
-        >
-          Toate
-        </button>
-        <button
-          v-for="tag in tags"
-          :key="tag.id"
-          type="button"
-          :aria-pressed="selectedTags.includes(tag.id)"
-          @click="toggleTag(tag.id)"
-        >
-          {{ tag.name }}
-        </button>
-      </div>
-      <button v-if="tagsError" type="button" class="recipes-page__reset" @click="loadTags">
-        Reîncarcă tagurile
-      </button>
-
-      <h2>Tip masă</h2>
-      <div class="recipes-page__filters" aria-label="Filtrează după tipul de masă">
-        <button type="button" :aria-pressed="!selectedStructure" @click="filterStructure(null)">
-          Toate mesele
-        </button>
-        <button
-          v-for="structure in dailyStructures"
-          :key="structure.id"
-          type="button"
-          :aria-pressed="selectedStructure === structure.id"
-          @click="filterStructure(selectedStructure === structure.id ? null : structure.id)"
-        >
-          {{ structure.name }}
-        </button>
-      </div>
-      <button
-        v-if="structuresError"
-        type="button"
-        class="recipes-page__reset"
-        @click="loadStructures"
-      >
-        Reîncarcă tipurile de masă
-      </button>
-
-      <h2>Autor</h2>
-      <div class="recipes-page__filters" aria-label="Filtrează după autor">
-        <button type="button" :aria-pressed="!selectedAuthor" @click="filterAuthor(null)">
-          Toți autorii
-        </button>
-        <button
-          v-for="author in authors"
-          :key="author.id"
-          type="button"
-          :aria-pressed="selectedAuthor === author.id"
-          @click="filterAuthor(selectedAuthor === author.id ? null : author.id)"
-        >
-          {{ author.name }}
-        </button>
-      </div>
-      <button v-if="authorsError" type="button" class="recipes-page__reset" @click="loadAuthors">
-        Reîncarcă autorii
-      </button>
     </div>
 
-    <div v-if="loading" class="recipes-page__skeletons" aria-label="Se încarcă rețetele">
+    <div v-if="initialLoading" class="recipes-page__skeletons" aria-label="Se încarcă rețetele">
       <div v-for="index in 3" :key="index" class="recipe-skeleton">
         <span />
         <div><span /><span /><span /></div>
@@ -470,21 +628,45 @@ onBeforeUnmount(() => {
     <div v-else-if="error && recipes.length === 0" class="recipes-state" role="alert">
       <h2>Rețetele au rămas în bucătărie.</h2>
       <p>{{ error }}</p>
-      <AppButton variant="secondary" @click="loadRecipes()">Încearcă din nou</AppButton>
+      <AppButton
+        variant="secondary"
+        :disabled="loading || searchTerm !== routeSearchTerm"
+        @click="loadRecipes(requestedPage, 'search')"
+      >
+        Încearcă din nou
+      </AppButton>
     </div>
 
-    <div v-else-if="recipes.length === 0 && hasFilters" class="recipes-state">
+    <div
+      v-else-if="
+        favoritesOnly &&
+        recipes.length === 0 &&
+        !canLoadMore &&
+        (!hasFilters || filterConfig?.recipes_count === 0)
+      "
+      class="recipes-state"
+    >
+      <h2>Încă nu ai rețete favorite</h2>
+      <RouterLink class="recipes-state__add" :to="{ name: 'recipes' }">Vezi rețetele</RouterLink>
+    </div>
+
+    <div v-else-if="recipes.length === 0 && !canLoadMore && hasFilters" class="recipes-state">
       <h2>Nicio rețetă nu corespunde filtrelor.</h2>
-      <button type="button" class="recipes-page__reset" @click="resetFilters">
-        Resetează filtrele
+      <button
+        v-if="activeFilterCount"
+        type="button"
+        class="recipes-page__reset"
+        @click="openFilters"
+      >
+        Modifică filtrele
       </button>
     </div>
 
-    <div v-else-if="recipes.length === 0" class="recipes-state">
+    <div v-else-if="recipes.length === 0 && !canLoadMore" class="recipes-state">
       <h2>Încă nu avem rețete <span aria-hidden="true">🍳</span></h2>
-      <p v-if="authStore.user?.is_admin">Adaugă prima rețetă a familiei.</p>
+      <p v-if="!favoritesOnly && authStore.user?.is_admin">Adaugă prima rețetă a familiei.</p>
       <RouterLink
-        v-if="authStore.user?.is_admin"
+        v-if="!favoritesOnly && authStore.user?.is_admin"
         class="recipes-state__add"
         :to="{ name: 'recipe-create' }"
       >
@@ -498,16 +680,146 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-if="error" class="recipes-page__more-error" role="alert">{{ error }}</p>
+      <button
+        v-if="error && (loadedFilters !== filterKey || needsFavoriteRefresh)"
+        type="button"
+        class="recipes-page__reset"
+        :disabled="loading || searchTerm !== routeSearchTerm"
+        @click="loadRecipes(requestedPage, 'search')"
+      >
+        Încearcă din nou
+      </button>
       <AppButton
         v-if="canLoadMore"
         block
         variant="secondary"
         :loading="loadingMore"
+        :disabled="
+          loading ||
+          needsFavoriteRefresh ||
+          loadedFilters !== filterKey ||
+          searchTerm !== routeSearchTerm
+        "
         @click="loadMore"
       >
         Încarcă mai multe
       </AppButton>
     </template>
+
+    <dialog
+      id="recipe-sort-dialog"
+      ref="sortDialog"
+      class="recipe-sheet"
+      aria-labelledby="recipe-sort-title"
+      @click.self="sortDialog?.close()"
+    >
+      <header class="recipe-sheet__header">
+        <h2 id="recipe-sort-title">Sortare</h2>
+        <button type="button" aria-label="Închide" @click="sortDialog?.close()">×</button>
+      </header>
+      <div class="recipe-sheet__options" role="radiogroup" aria-labelledby="recipe-sort-title">
+        <label
+          v-for="option in availableSortOptions"
+          :key="option.value"
+          class="recipe-sheet__option"
+          :class="{ 'recipe-sheet__option--selected': option.value === selectedSort }"
+        >
+          <span>{{ option.label }}</span>
+          <input
+            type="radio"
+            name="recipe-sort"
+            :value="option.value"
+            :checked="option.value === selectedSort"
+            :autofocus="option.value === selectedSort"
+            @click="option.value === selectedSort && sortDialog?.close()"
+            @change="selectSort(option.value)"
+          />
+        </label>
+      </div>
+    </dialog>
+
+    <dialog
+      id="recipe-filter-dialog"
+      ref="filterDialog"
+      class="recipe-sheet recipe-sheet--filters"
+      aria-labelledby="recipe-filter-title"
+      @click.self="filterDialog?.close()"
+    >
+      <header class="recipe-sheet__header recipe-filter-sheet__header">
+        <button
+          v-if="activeFilterGroup"
+          type="button"
+          aria-label="Înapoi la filtre"
+          @click="showFilterGroup()"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
+        </button>
+        <button v-else type="button" aria-label="Închide" @click="filterDialog?.close()">×</button>
+        <h2 id="recipe-filter-title" ref="filterTitle" tabindex="-1">
+          {{ activeFilterGroup?.label ?? 'Filtre' }}
+        </h2>
+        <button
+          type="button"
+          class="recipe-filter-sheet__reset"
+          @click="draftFilters = { tags: [] }"
+        >
+          Resetează
+        </button>
+      </header>
+
+      <div :key="filterGroup ?? 'groups'" class="recipe-sheet__options">
+        <template v-if="activeFilterGroup">
+          <button
+            v-for="option in [
+              {
+                id: undefined,
+                name: activeFilterGroup.allLabel,
+                recipes_count: filterConfig?.recipes_count,
+              },
+              ...activeFilterGroup.options,
+            ]"
+            :key="option.id ?? 'all'"
+            type="button"
+            class="recipe-sheet__option recipe-filter-sheet__row"
+            :aria-pressed="isDraftSelected(option.id)"
+            @click="toggleDraftOption(option.id)"
+          >
+            <span>{{ option.name }}</span>
+            <span class="recipes-page__count-badge recipe-filter-sheet__option-count">
+              {{ option.recipes_count ?? '—' }}
+            </span>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m5 12 4 4L19 6" />
+            </svg>
+          </button>
+          <button
+            v-if="filterConfigError"
+            type="button"
+            class="recipes-page__reset"
+            @click="loadFilterConfig"
+          >
+            Încearcă din nou
+          </button>
+        </template>
+        <template v-else>
+          <button
+            v-for="(group, key) in filterGroups"
+            :key="key"
+            type="button"
+            class="recipe-sheet__option recipe-filter-sheet__row"
+            @click="showFilterGroup(key)"
+          >
+            <span>{{ group.label }}</span>
+            <span class="recipe-filter-sheet__summary">{{ group.summary }}</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+          </button>
+        </template>
+      </div>
+
+      <footer class="recipe-filter-sheet__footer">
+        <AppButton block @click="applyFilters">Afișează rețetele</AppButton>
+      </footer>
+    </dialog>
   </section>
 </template>
 
@@ -515,76 +827,245 @@ onBeforeUnmount(() => {
 .recipes-page__toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
-.recipes-page__advanced-toggle {
+.recipes-page__toolbar-button {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
   flex-shrink: 0;
-  margin-left: auto;
-  min-height: 36px;
-  padding: 0 var(--space-3);
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  color: #222;
-  background: #fff;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 44px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  color: var(--color-text);
+  background: transparent;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.recipes-page__advanced {
-  display: grid;
-  min-width: 0;
-  gap: 4px;
+.recipes-page__toolbar-button::before {
+  position: absolute;
+  inset: var(--space-1) 0;
+  z-index: -1;
+  border: 1px solid var(--color-border);
+  border-radius: inherit;
+  background: var(--color-surface);
+  content: '';
 }
 
-.recipes-page__advanced h2 {
-  margin: 4px 0 0;
+.recipes-page__count-badge {
+  display: inline-grid;
+  flex: none;
+  min-width: 18px;
+  min-height: 18px;
+  padding-inline: var(--space-1);
+  place-items: center;
+  border-radius: var(--radius-pill);
+  color: var(--color-primary-strong);
+  background: var(--color-primary-soft);
   font-size: 12px;
-  color: #777;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  vertical-align: middle;
 }
 
-.recipes-page__active {
-  flex-wrap: wrap;
+.recipes-page__toolbar-button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.recipes-page__active:empty {
-  display: none;
+.recipes-page__toolbar-button .recipes-page__sort-chevron {
+  width: 12px;
+  height: 12px;
 }
 
-.recipes-page__filters {
+.recipe-sheet {
+  position: fixed;
+  inset: auto 0 0;
+  width: min(100%, 440px);
+  max-width: none;
+  max-height: calc(100dvh - max(var(--space-2), env(safe-area-inset-top, 0px)));
+  margin: 0 auto;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+.recipe-sheet[open] {
   display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding: 2px 0;
+  flex-direction: column;
 }
-.recipes-page__filters button {
-  flex: 0 0 auto;
-  min-height: 36px;
-  padding: 0 12px;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  background: #fff;
-  color: #171717;
-  font-size: 12px;
-  font-weight: 500;
+
+.recipe-sheet::backdrop {
+  background: var(--color-overlay);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .recipe-sheet[open] {
+    animation: recipe-sheet-enter var(--transition-base) both;
+  }
+}
+
+@keyframes recipe-sheet-enter {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+.recipe-sheet__header {
+  position: relative;
+  display: grid;
+  flex: none;
+  min-height: 48px;
+  padding: 0 52px;
+  place-items: center;
+}
+
+.recipe-sheet__header h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.recipe-sheet__header button {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: max(var(--space-1), env(safe-area-inset-right, 0px));
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--color-text-muted);
+  background: transparent;
+  font-size: 1.4rem;
   cursor: pointer;
 }
-.recipes-page__filters button:nth-child(3n) {
-  background: #f5f5f5;
+
+.recipe-sheet__options {
+  min-height: 0;
+  margin-bottom: env(safe-area-inset-bottom, 0px);
+  padding: 0 max(var(--space-3), env(safe-area-inset-right, 0px)) var(--space-3)
+    max(var(--space-3), env(safe-area-inset-left, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-.recipes-page__filters button:nth-child(3n + 1) {
-  background: #f5f5f5;
+
+.recipe-sheet__option {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-radius: 8px;
+  font-size: 0.875rem;
+  cursor: pointer;
 }
-.recipes-page__filters button:nth-child(3n + 2) {
-  background: #f5f5f5;
+
+.recipe-sheet__option--selected,
+.recipe-filter-sheet__row[aria-pressed='true'] {
+  color: var(--color-primary-strong);
+  background: var(--color-primary-soft);
+  font-weight: 600;
 }
-.recipes-page__filters button[aria-pressed='true'] {
-  background: #222;
-  border-color: #222;
-  color: #fff;
+
+.recipe-sheet__option input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--color-primary-strong);
 }
+
+.recipe-sheet--filters {
+  --filter-sheet-left: max(var(--space-3), env(safe-area-inset-left, 0px));
+  --filter-sheet-right: max(var(--space-3), env(safe-area-inset-right, 0px));
+}
+
+.recipe-filter-sheet__header {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  padding: 0 var(--filter-sheet-right) 0 var(--filter-sheet-left);
+}
+
+.recipe-filter-sheet__header button {
+  position: static;
+  display: grid;
+  justify-self: start;
+  place-items: center;
+}
+
+.recipe-filter-sheet__header .recipe-filter-sheet__reset {
+  width: auto;
+  justify-self: end;
+  padding: 0 var(--space-1);
+  color: var(--color-primary-strong);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.recipe-sheet--filters .recipe-sheet__options {
+  margin-bottom: 0;
+  padding-bottom: var(--space-2);
+}
+
+.recipe-filter-sheet__row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: start;
+}
+
+.recipe-filter-sheet__row > span:not(.recipes-page__count-badge) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.recipe-filter-sheet__summary {
+  margin-inline-start: auto;
+  color: var(--color-text-muted);
+  text-align: end;
+}
+
+.recipe-filter-sheet__option-count {
+  margin-inline-start: auto;
+}
+
+.recipe-filter-sheet__header svg,
+.recipe-filter-sheet__row svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.recipe-filter-sheet__row[aria-pressed='false'] svg {
+  visibility: hidden;
+}
+
+.recipe-filter-sheet__footer {
+  flex: none;
+  padding: var(--space-2) var(--filter-sheet-right)
+    calc(var(--space-3) + env(safe-area-inset-bottom, 0px)) var(--filter-sheet-left);
+  border-top: 1px solid var(--color-border);
+}
+
 .recipes-page__reset {
   border: 0;
   padding: 8px 0;
@@ -695,9 +1176,10 @@ onBeforeUnmount(() => {
 }
 
 .recipes-page__count {
-  margin: 0;
+  margin: 0 0 0 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+  text-align: right;
   color: #777;
   font-size: 12px;
   font-weight: 400;
@@ -787,11 +1269,6 @@ onBeforeUnmount(() => {
 .recipes-page__search {
   background: #fafafa;
   border-radius: 4px;
-}
-.recipes-page__advanced-toggle {
-  min-height: 44px;
-  border: 0;
-  font-size: 12px;
 }
 .recipes-page__header p {
   margin-bottom: 2px;

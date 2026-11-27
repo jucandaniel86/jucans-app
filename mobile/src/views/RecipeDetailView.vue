@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import jucansPlaceholder from '@/assets/jucans_logo.png'
+import RecipeFavoriteButton from '@/components/recipe/RecipeFavoriteButton.vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import PencilIcon from '@/components/icons/pencilIcon.vue'
 import { foodApi } from '@/services/foodApi'
@@ -62,7 +63,7 @@ async function loadRecipe(): Promise<void> {
 
   try {
     const [recipeResponse, config] = await Promise.all([
-      foodApi.getRecipe(recipeId),
+      foodApi.openRecipe(recipeId),
       foodApi.getConfig(),
     ])
     if (sequence !== requestSequence) return
@@ -106,6 +107,7 @@ onBeforeUnmount(() => {
       <header class="recipe-detail__header">
         <h1>{{ recipe.name }}</h1>
         <div class="recipe-detail__actions">
+          <RecipeFavoriteButton :recipe="recipe" class="recipe-detail__icon-action" />
           <AppButton
             class="recipe-detail__icon-action"
             variant="secondary"

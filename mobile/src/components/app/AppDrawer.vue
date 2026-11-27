@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
+import HeartIcon from '@/components/icons/HeartIcon.vue'
 import AvatarPicker from '@/components/user/AvatarPicker.vue'
 import UserAvatar from '@/components/user/UserAvatar.vue'
 import { MENU_SECTIONS, type MenuItem } from '@/config/menu'
@@ -106,7 +107,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
               :to="{ name: item.routeName }"
               @click="$emit('close')"
             >
-              <span class="drawer-link__mark" :class="item.markerClass" aria-hidden="true" />
+              <HeartIcon v-if="item.icon === 'heart'" class="drawer-link__heart" />
+              <span v-else class="drawer-link__mark" :class="item.markerClass" aria-hidden="true" />
               <span>{{ item.label }}</span>
             </RouterLink>
 
@@ -293,6 +295,12 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
   width: 10px;
   height: 10px;
   border-radius: 50%;
+}
+
+.drawer-link__heart {
+  width: 12px;
+  height: 12px;
+  fill: var(--color-pink);
 }
 
 .drawer-link__mark--turquoise {

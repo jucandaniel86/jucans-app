@@ -57,6 +57,7 @@ function recipeListQuery(filters: RecipeFilters): string {
   if (filters.authorId) parameters.set('author_id', String(filters.authorId))
   if (filters.dailyStructure) parameters.set('daily_structure', String(filters.dailyStructure))
   if (filters.sort) parameters.set('sort', filters.sort)
+  if (filters.favoritesOnly) parameters.set('favorites_only', '1')
   if (filters.page) parameters.set('page', String(filters.page))
   if (filters.perPage) parameters.set('per_page', String(filters.perPage))
   if (filters.random) parameters.set('random', 'true')
@@ -108,8 +109,23 @@ export const foodApi = {
     return api.get<RecipeDetailResponse>(`/recipes/${recipeId}`)
   },
 
-  getConfig(): Promise<FoodConfig> {
-    return api.get<FoodConfig>('/config/food')
+  openRecipe(recipeId: number): Promise<RecipeDetailResponse> {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return api.post<RecipeDetailResponse>(`/recipes/${recipeId}/open`, { timezone })
+  },
+
+  setRecipeFavorite(recipeId: number, favorite: boolean): Promise<void> {
+    const path = `/recipes/${recipeId}/favorite`
+    return favorite ? api.post<void>(path) : api.delete<void>(path)
+  },
+
+  getConfig(
+    options: { recipeFilters?: boolean; favoritesOnly?: boolean } = {},
+  ): Promise<FoodConfig> {
+    if (!options.recipeFilters) return api.get<FoodConfig>('/config/food')
+    return api.get<FoodConfig>(
+      `/config/food?recipe_filters=1${options.favoritesOnly ? '&favorites_only=1' : ''}`,
+    )
   },
 
   listTags(): Promise<ResourceCollection<FoodTag>> {

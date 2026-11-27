@@ -22,6 +22,20 @@ export interface FoodUnit {
 
 export interface FoodConfig {
   units: Record<string, FoodUnit>
+  recipe_filters?: RecipeFilterConfig
+}
+
+export interface RecipeFilterOption {
+  id: number
+  name: string
+  recipes_count: number
+}
+
+export interface RecipeFilterConfig {
+  recipes_count: number
+  tags: RecipeFilterOption[]
+  daily_structures: RecipeFilterOption[]
+  authors: RecipeFilterOption[]
 }
 
 export interface ExistingIngredient {
@@ -262,6 +276,10 @@ export interface RecipeSummary {
   author_id: number | null
   consumption_days: number
   daily_structures: DailyStructureConfig[]
+  // Older API responses may omit popularity counts.
+  views?: number
+  orders?: number
+  is_favorite?: boolean
   created_at: string | null
   updated_at: string | null
 }
@@ -270,12 +288,23 @@ export interface RecipeDetail extends RecipeSummary {
   ingredients: RecipeIngredientDetail[]
 }
 
+export type RecipeSort =
+  | 'orders_desc'
+  | 'orders_asc'
+  | 'views_desc'
+  | 'views_asc'
+  | 'name_asc'
+  | 'name_desc'
+  | 'recent'
+  | 'favorites_first'
+
 export interface RecipeFilters {
   search?: string
   tags?: number[]
   dailyStructure?: number
   authorId?: number
-  sort?: 'newest' | 'name'
+  sort?: RecipeSort | 'newest' | 'name'
+  favoritesOnly?: boolean
   page?: number
   perPage?: number
   random?: boolean

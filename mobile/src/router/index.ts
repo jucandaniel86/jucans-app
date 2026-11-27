@@ -22,6 +22,7 @@ import DietDetailView from '@/views/diets/DietDetailView.vue'
 declare module 'vue-router' {
   interface RouteMeta {
     shoppingList?: 'floating' | 'header' | 'hidden'
+    recipeListing?: boolean
   }
 }
 
@@ -29,7 +30,7 @@ const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   scrollBehavior(to, _from, savedPosition) {
     // Recipes restores its entry's scroll only after its async list has rendered.
-    if (to.name === 'recipes') return false
+    if (to.meta.recipeListing) return false
     if (to.name === 'recipe-detail') return savedPosition ?? { top: 0, left: 0 }
     return savedPosition ?? false
   },
@@ -116,6 +117,13 @@ const router = createRouter({
           path: 'recipes',
           name: 'recipes',
           component: RecipesView,
+          meta: { recipeListing: true },
+        },
+        {
+          path: 'recipes/favorites',
+          name: 'recipe-favorites',
+          component: RecipesView,
+          meta: { recipeListing: true },
         },
         {
           path: 'recipes/create',

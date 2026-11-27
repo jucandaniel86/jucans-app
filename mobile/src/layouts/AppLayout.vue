@@ -102,7 +102,11 @@ async function updateAvatar(nextAvatar: string): Promise<void> {
         }"
         :style="{ '--shopping-height': `${shoppingHeight}px` }"
       >
-        <RouterView />
+        <RouterView
+          :key="
+            route.meta.recipeListing ? `${String(route.name)}:${authStore.user?.id}` : undefined
+          "
+        />
       </main>
     </div>
 

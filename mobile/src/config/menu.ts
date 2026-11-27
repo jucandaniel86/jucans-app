@@ -1,6 +1,7 @@
 export type MenuRouteName =
   | 'home'
   | 'recipes'
+  | 'recipe-favorites'
   | 'recipe-create'
   | 'shopping-list'
   | 'shopping-lists'
@@ -19,6 +20,7 @@ export interface MenuItem {
   label: string
   routeName: MenuRouteName | null
   markerClass: MenuMarkerClass
+  icon?: 'heart'
   restricted: boolean
   hideWhenRestricted?: boolean
   soon: boolean
@@ -65,6 +67,15 @@ export const MENU_SECTIONS: MenuSection[] = [
         label: 'Rețete',
         routeName: 'recipes',
         markerClass: 'drawer-link__mark--pink',
+        restricted: false,
+        soon: false,
+      },
+      {
+        id: 'recipe-favorites',
+        label: 'Rețete favorite',
+        routeName: 'recipe-favorites',
+        markerClass: 'drawer-link__mark--pink',
+        icon: 'heart',
         restricted: false,
         soon: false,
       },

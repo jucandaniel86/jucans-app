@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import jucansPlaceholder from '@/assets/jucans_logo.png'
+import RecipeFavoriteButton from '@/components/recipe/RecipeFavoriteButton.vue'
 import UserAvatar from '@/components/user/UserAvatar.vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import PencilIcon from '@/components/icons/pencilIcon.vue'
@@ -19,6 +20,9 @@ const props = defineProps<{
 
 const router = useRouter()
 const route = useRoute()
+const authorFilterRoute = computed(() =>
+  route.name === 'recipe-favorites' ? 'recipe-favorites' : 'recipes',
+)
 const visibleTags = computed(() => props.recipe.tags.slice(0, 3))
 const remainingTags = computed(() => Math.max(0, props.recipe.tags.length - 3))
 
@@ -58,6 +62,25 @@ function editRecipe(): void {
       <div class="recipe-row__content">
         <h2 class="recipe-row__title" :title="recipe.name">{{ recipe.name }}</h2>
         <div class="recipe-row__metadata" aria-label="Detaliile rețetei">
+          <span
+            class="recipe-row__count"
+            :aria-label="`Vizualizări: ${recipe.views ?? 0}`"
+            role="img"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" />
+              <circle cx="12" cy="12" r="2.5" />
+            </svg>
+            {{ recipe.views ?? 0 }}
+          </span>
+          <span class="recipe-row__count" :aria-label="`Comenzi: ${recipe.orders ?? 0}`" role="img">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 3h2l3 12h11l2-8H6" />
+              <circle cx="9" cy="20" r="1" />
+              <circle cx="18" cy="20" r="1" />
+            </svg>
+            {{ recipe.orders ?? 0 }}
+          </span>
           <span v-for="structure in recipe.daily_structures" :key="`meal-${structure.id}`">{{
             structure.name
           }}</span>
@@ -70,9 +93,9 @@ function editRecipe(): void {
           v-if="recipe.author"
           class="recipe-row__credit"
           :to="{
-            name: 'recipes',
+            name: authorFilterRoute,
             query: {
-              ...(route.name === 'recipes' ? route.query : {}),
+              ...(route.meta?.recipeListing ? route.query : {}),
               author_id: String(recipe.author.id),
               page: undefined,
             },
@@ -143,6 +166,7 @@ function editRecipe(): void {
               <path d="M3 12h18" />
             </svg>
           </a>
+          <RecipeFavoriteButton :recipe="recipe" />
           <AppButton
             v-if="!readonly"
             class="recipe-row__shopping"
@@ -235,9 +259,9 @@ function editRecipe(): void {
             v-if="recipe.author"
             class="recipe-card__author"
             :to="{
-              name: 'recipes',
+              name: authorFilterRoute,
               query: {
-                ...(route.name === 'recipes' ? route.query : {}),
+                ...(route.meta?.recipeListing ? route.query : {}),
                 author_id: String(recipe.author.id),
                 page: undefined,
               },
@@ -250,18 +274,21 @@ function editRecipe(): void {
             <span>{{ recipe.author.name }}</span>
           </RouterLink>
         </div>
-        <AppButton
-          v-if="!readonly"
-          class="recipe-card__shopping-button"
-          variant="secondary"
-          :loading="adding"
-          :aria-label="`Adaugă ${recipe.name} la lista de cumpărături`"
-          title="Adaugă la lista de cumpărături"
-          @click.stop="addToList"
-          @keydown.stop
-        >
-          <span aria-hidden="true">🛒</span>
-        </AppButton>
+        <div class="recipe-card__actions">
+          <RecipeFavoriteButton :recipe="recipe" />
+          <AppButton
+            v-if="!readonly"
+            class="recipe-card__shopping-button"
+            variant="secondary"
+            :loading="adding"
+            :aria-label="`Adaugă ${recipe.name} la lista de cumpărături`"
+            title="Adaugă la lista de cumpărături"
+            @click.stop="addToList"
+            @keydown.stop
+          >
+            <span aria-hidden="true">🛒</span>
+          </AppButton>
+        </div>
       </div>
     </template>
   </article>
@@ -465,6 +492,13 @@ function editRecipe(): void {
   grid-column: span 2;
 }
 
+.recipe-card__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .recipe-card__shopping-button {
   flex: 0 0 44px;
   width: 44px;
@@ -569,6 +603,16 @@ function editRecipe(): void {
   margin: 0 5px;
   color: #999;
   content: '·';
+}
+.recipe-row__count svg {
+  width: 12px;
+  height: 12px;
+  vertical-align: middle;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .recipe-row__bar {
   display: flex;
