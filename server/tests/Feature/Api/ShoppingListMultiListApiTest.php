@@ -71,6 +71,26 @@ class ShoppingListMultiListApiTest extends TestCase
         $this->assertDatabaseCount('shopping_lists', 2);
     }
 
+    public function test_explicit_creation_allows_multiple_private_lists_and_returns_complete_details(): void
+    {
+        $owner = $this->user('Owner');
+        Sanctum::actingAs($owner);
+        $first = $this->postJson('/api/shopping-lists', ['new_list' => true])->assertCreated()
+            ->assertJsonPath('data.visibility', 'private')
+            ->assertJsonPath('data.status', 'open')
+            ->assertJsonCount(0, 'data.items')
+            ->assertJsonCount(0, 'data.recipes')
+            ->json('data.id');
+        $second = $this->postJson('/api/shopping-lists', ['new_list' => true])->assertCreated()->json('data.id');
+        $this->assertNotSame($first, $second);
+        $this->getJson('/api/shopping-lists/open')->assertOk()->assertJsonCount(2, 'data');
+        $this->postJson("/api/shopping-lists/$second/close")->assertOk();
+        $this->getJson('/api/shopping-lists?status=closed')->assertOk()
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $second)->assertJsonPath('meta.total', 1);
+        $this->getJson('/api/shopping-lists/open')->assertOk()
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $first);
+    }
+
     public function test_explicit_mutations_enforce_access_and_open_status(): void
     {
         $owner = $this->user('Owner');

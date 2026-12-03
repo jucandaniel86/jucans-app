@@ -4,6 +4,7 @@ import { shallowReactive, shallowRef, watch } from 'vue'
 import { foodApi } from '@/services/foodApi'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notifications'
+import { useRecipeFiltersStore } from '@/stores/recipeFilters'
 
 interface FavoriteChange {
   isFavorite: boolean
@@ -13,11 +14,12 @@ interface FavoriteChange {
 export const useRecipeFavoritesStore = defineStore('recipeFavorites', () => {
   const auth = useAuthStore()
   const notifications = useNotificationStore()
+  const recipeFilters = useRecipeFiltersStore()
   const changes = shallowReactive(new Map<number, FavoriteChange>())
   const lastMutation = shallowRef<{ recipeId: number; isFavorite: boolean }>()
 
   watch(
-    () => auth.user?.id,
+    [() => auth.sessionRevision, () => auth.user?.id],
     () => {
       changes.clear()
       lastMutation.value = undefined
@@ -36,6 +38,7 @@ export const useRecipeFavoritesStore = defineStore('recipeFavorites', () => {
       await foodApi.setRecipeFavorite(recipeId, change.isFavorite)
       if (changes.get(recipeId) !== change) return
       changes.set(recipeId, { ...change, pending: false })
+      recipeFilters.favorites.invalidate()
       lastMutation.value = { recipeId, isFavorite: change.isFavorite }
     } catch (error) {
       if (changes.get(recipeId) !== change) return

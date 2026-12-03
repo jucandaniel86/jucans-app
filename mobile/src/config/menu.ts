@@ -3,7 +3,6 @@ export type MenuRouteName =
   | 'recipes'
   | 'recipe-favorites'
   | 'recipe-create'
-  | 'shopping-list'
   | 'shopping-lists'
   | 'diets-lists'
   | 'admin-authors'
@@ -29,7 +28,6 @@ export interface MenuItem {
 export interface MenuSection {
   id: string
   label: string | null
-  dividerBefore: boolean
   items: MenuItem[]
 }
 
@@ -37,7 +35,6 @@ export const MENU_SECTIONS: MenuSection[] = [
   {
     id: 'main',
     label: null,
-    dividerBefore: false,
     items: [
       {
         id: 'home',
@@ -55,12 +52,19 @@ export const MENU_SECTIONS: MenuSection[] = [
         restricted: false,
         soon: false,
       },
+      {
+        id: 'shopping',
+        label: 'Liste de cumpărături',
+        routeName: 'shopping-lists',
+        markerClass: 'drawer-link__mark--turquoise',
+        restricted: false,
+        soon: false,
+      },
     ],
   },
   {
     id: 'food',
     label: 'Mâncare',
-    dividerBefore: false,
     items: [
       {
         id: 'recipes',
@@ -87,29 +91,6 @@ export const MENU_SECTIONS: MenuSection[] = [
         restricted: true,
         soon: false,
       },
-    ],
-  },
-  {
-    id: 'shopping',
-    label: null,
-    dividerBefore: false,
-    items: [
-      {
-        id: 'shopping',
-        label: 'Liste de cumpărături',
-        routeName: 'shopping-lists',
-        markerClass: 'drawer-link__mark--turquoise',
-        restricted: false,
-        soon: false,
-      },
-    ],
-  },
-
-  {
-    id: 'diets',
-    label: null,
-    dividerBefore: false,
-    items: [
       {
         id: 'diets-list',
         label: 'Diete',
@@ -120,11 +101,9 @@ export const MENU_SECTIONS: MenuSection[] = [
       },
     ],
   },
-
   {
     id: 'administration',
     label: 'Administration',
-    dividerBefore: true,
     items: [
       {
         id: 'meditation',

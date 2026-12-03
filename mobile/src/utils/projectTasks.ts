@@ -1,6 +1,6 @@
 import { ApiError } from '@/services/api'
 import { actionErrorMessage } from '@/utils/actionError'
-import type { ProjectTask, TaskSchedule } from '@/types/projectTasks'
+import type { ProjectTask, TaskSchedulePayload } from '@/types/projectTasks'
 
 export const taskPriorities = {
   low: 'Scăzută',
@@ -58,7 +58,10 @@ export function taskIsOverdue(task: ProjectTask, timezone: string): boolean {
     (date < currentDate || (date === currentDate && time !== null && `${time}:00` < currentTime))
   )
 }
-export function scheduleLabel(rule: TaskSchedule): string {
+export function scheduleLabel(
+  rule: Pick<TaskSchedulePayload, 'recurrence_type' | 'interval_days' | 'weekdays' | 'month_day'> &
+    Partial<Pick<TaskSchedulePayload, 'scheduled_time'>>,
+): string {
   const label =
     rule.recurrence_type === 'daily'
       ? 'Zilnic'

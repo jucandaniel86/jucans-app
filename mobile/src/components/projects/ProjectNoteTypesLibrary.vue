@@ -1,20 +1,19 @@
 <script setup lang="ts">
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import ProgressNoteConfirmDialog from './ProgressNoteConfirmDialog.vue'
 import ProjectNoteTypeFields from './ProjectNoteTypeFields.vue'
 import ProjectNoteTypeEditor from './ProjectNoteTypeEditor.vue'
-import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
 import { ApiError } from '@/services/api'
 import { projectError } from '@/utils/projectPresentation'
 import { useAuthStore } from '@/stores/auth'
 import type { Project } from '@/types/projects'
 import type { ProjectNoteType } from '@/types/projectNoteConfiguration'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{ project: Project }>()
-const emit = defineEmits<{ definitionsChanged: [] }>()
 const inspecting = ref(new Set<number>())
-const associationVersion = ref(0)
 function inspect(type: ProjectNoteType, event: Event): void {
   if ((event.target as HTMLDetailsElement).open) inspecting.value.add(type.id)
 }
@@ -22,7 +21,7 @@ const auth = useAuthStore()
 const canManage = computed(
   () => props.project.created_by === auth.user?.id && props.project.status === 'active',
 )
-const types = ref<ProjectNoteType[]>([])
+const types = computed(() => config.knownTypes(props.project.id) ?? [])
 const loading = ref(true)
 const error = ref('')
 const mutationError = ref('')
@@ -34,14 +33,13 @@ const headingId = useId()
 const activeCount = computed(() => types.value.filter((type) => !type.archived_at).length)
 let sequence = 0
 let disposed = false
-async function load(): Promise<void> {
+async function load(mode: 'load' | 'retry' | 'refresh' = 'load'): Promise<void> {
   const request = ++sequence
   const projectId = props.project.id
   loading.value = true
   error.value = ''
   try {
-    const response = await projectNoteConfigurationApi.noteTypes(projectId)
-    if (!disposed && request === sequence) types.value = response.data
+    await config.noteTypes(projectId, mode)
   } catch (failure) {
     if (!disposed && request === sequence)
       error.value = projectError(failure, 'Nu am putut încărca tipurile de note. Încearcă din nou.')
@@ -66,7 +64,6 @@ function openEditor(type?: ProjectNoteType, event?: Event): void {
 function saved(): void {
   closeEditor()
   mutationError.value = ''
-  void load()
 }
 function canArchive(type: ProjectNoteType): boolean {
   return !type.archived_at && !type.is_default && activeCount.value > 1
@@ -98,11 +95,10 @@ async function mutate(
       return
     if (disposed || projectId !== props.project.id || !canManage.value) return
     if (action === 'default')
-      await projectNoteConfigurationApi.setDefaultNoteType(projectId, type.id)
+      await config.setDefaultNoteType(projectId, type.id)
     else if (action === 'archive')
-      await projectNoteConfigurationApi.archiveNoteType(projectId, type.id)
-    else await projectNoteConfigurationApi.restoreNoteType(projectId, type.id)
-    if (!disposed && projectId === props.project.id) await load()
+      await config.archiveNoteType(projectId, type.id)
+    else await config.restoreNoteType(projectId, type.id)
   } catch (failure) {
     if (!disposed && projectId === props.project.id)
       mutationError.value =
@@ -117,7 +113,6 @@ watch(
   () => props.project.id,
   () => {
     closeEditor()
-    types.value = []
     inspecting.value.clear()
     mutationError.value = ''
     void load()
@@ -157,7 +152,7 @@ onBeforeUnmount(() => {
     </p>
     <div v-else-if="error" class="projects-error" role="alert">
       <p>{{ error }}</p>
-      <AppButton variant="secondary" @click="load">Reîncearcă</AppButton>
+      <AppButton variant="secondary" @click="load('retry')">Reîncearcă</AppButton>
     </div>
     <p v-else-if="!types.length" class="note-types-library__state">
       Proiectul nu are încă tipuri de note.
@@ -184,7 +179,7 @@ onBeforeUnmount(() => {
             <summary :aria-label="`Vezi câmpurile ${type.name}`">Câmpuri asociate</summary>
             <ProjectNoteTypeFields
               v-if="inspecting.has(type.id)"
-              :key="`${type.id}-${associationVersion}`"
+              :key="type.id"
               :project="project"
               :note-type="type"
               read-only
@@ -245,9 +240,7 @@ onBeforeUnmount(() => {
       :note-type="editing"
       @saved="saved"
       @cancel="closeEditor"
-      @uncertain="load"
-      @definitions-changed="emit('definitionsChanged')"
-      @associations-changed="associationVersion++"
+      @uncertain="load('refresh')"
     />
     <ProgressNoteConfirmDialog v-if="canManage" ref="confirmation" class="note-types-confirm" />
   </section>

@@ -13,6 +13,7 @@ export const useAuthStore = defineStore('auth', () => {
   const isLoggingIn = ref(false)
   const restorationError = ref('')
   let sessionGeneration = 0
+  const sessionRevision = ref(0)
   let pendingRestore: Promise<void> | null = null
 
   const isAuthenticated = computed(() =>
@@ -21,6 +22,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function clearSession(): Promise<void> {
     sessionGeneration++
+    sessionRevision.value++
     restorationError.value = ''
     token.value = null
     user.value = null
@@ -55,6 +57,7 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const response = await api.post<LoginResponse>('/auth/login', credentials, { phase: 'login' })
       if (generation !== sessionGeneration) return
+      sessionRevision.value++
       token.value = response.token
       user.value = response.user
       setApiAccessToken(response.token)
@@ -81,6 +84,7 @@ export const useAuthStore = defineStore('auth', () => {
   function restoreSession(): Promise<void> {
     if (pendingRestore) return pendingRestore
     const generation = ++sessionGeneration
+    sessionRevision.value++
     isRestoring.value = true
     restorationError.value = ''
     user.value = null
@@ -116,6 +120,7 @@ export const useAuthStore = defineStore('auth', () => {
     hasRestoredSession,
     isLoggingIn,
     restorationError,
+    sessionRevision,
     isAuthenticated,
     login,
     logout,

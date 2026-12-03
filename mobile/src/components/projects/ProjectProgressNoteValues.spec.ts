@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ProjectProgressNoteForm from './ProjectProgressNoteForm.vue'
 import ProgressNoteValuesDisplay from './ProgressNoteValuesDisplay.vue'
@@ -169,6 +170,7 @@ function cloneSaved(): ProgressNote {
   return structuredClone(saved)
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   auth.user.id = 1
   vi.stubGlobal(
@@ -220,6 +222,51 @@ it('preselects the active default as a pristine unsaved draft and uses its templ
   expect(w.vm.dirty).toBe(false)
   expect(progress.createNote).not.toHaveBeenCalled()
   expect(progress.preview).not.toHaveBeenCalled()
+})
+it('starts the first Arnold review with Observație Arnold and saves intensity zero', async () => {
+  const arnoldType = { ...type, name: 'Observație Arnold', template: null }
+  const hour = { ...definitions[1]!, name: 'Ora', key: 'ora' }
+  const intensity = {
+    ...baseField,
+    name: 'Intensitate',
+    key: 'intensitate',
+    min: '0.000000',
+    max: '10.000000',
+    step: '1.000000',
+  }
+  vi.mocked(api.noteTypes).mockResolvedValue({ data: [arnoldType] })
+  vi.mocked(api.noteTypeFields).mockResolvedValue({
+    data: [hour, intensity].map((field, index) => ({
+      id: index + 20,
+      note_type_id: arnoldType.id,
+      field_id: field.id,
+      required: true,
+      sort_order: index,
+      activated_at: '2026-10-31',
+      deactivated_at: null,
+      field,
+    })),
+  })
+  const w = open()
+  await flushPromises()
+  const select = w.get('.note-editor-type select')
+  expect((select.element as HTMLSelectElement).selectedOptions[0]?.text).toContain(
+    'Observație Arnold',
+  )
+  await fieldValue(w, hour.id, '09:30')
+  await fieldValue(w, intensity.id, '0')
+  await w.get('.note-editor-observation textarea').setValue('Observație fără durere')
+  await submit(w)
+  expect(progress.createNote).toHaveBeenCalledWith(
+    1,
+    expect.objectContaining({
+      note_type_id: arnoldType.id,
+      values: [
+        { field_id: hour.id, value: '09:30' },
+        { field_id: intensity.id, value: '0' },
+      ],
+    }),
+  )
 })
 it('supports explicit untyped creation with the legacy template and no configuration payload', async () => {
   const w = open()

@@ -81,11 +81,11 @@ afterEach(() => {
 })
 async function render() {
   wrapper = mount(ShoppingListsView, {
+    props: { showHistory: true },
     attachTo: document.body,
     global: { stubs: { RouterLink: RouterLinkStub } },
   })
   await flushPromises()
-  await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
 }
 function row(id: number) {
   return wrapper!
@@ -109,7 +109,7 @@ it('renders current-user receipt indicators and hides registration for nonpartic
   expect(row(10).find('button').exists()).toBe(false)
   expect(row(20).get('button').text()).toBe('Adaugă cost')
   expect(row(30).find('button').exists()).toBe(false)
-  expect(mocks.list).toHaveBeenCalledExactlyOnceWith(1)
+  expect(mocks.list).toHaveBeenCalledExactlyOnceWith(1, true)
   expect(mocks.noteTypes).not.toHaveBeenCalled()
   expect(mocks.projects).not.toHaveBeenCalled()
 })
@@ -132,9 +132,8 @@ it('registers with close_list=false and device timezone, then updates only the H
   expect(row(20).text()).toContain('Cost înregistrat')
   expect(row(40).get('button').text()).toBe('Adaugă cost')
   expect(mocks.list).toHaveBeenCalledTimes(1)
-  expect(mocks.getOpen).toHaveBeenCalledTimes(1)
+  expect(mocks.getOpen).not.toHaveBeenCalled()
   expect(mocks.push).not.toHaveBeenCalled()
-  expect(wrapper!.findAll('[role="tab"]')[1]!.attributes('aria-selected')).toBe('true')
   expect(wrapper!.findAll('button').some((button) => button.text() === 'Mai multe liste')).toBe(
     true,
   )

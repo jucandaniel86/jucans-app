@@ -31,9 +31,7 @@ class ProjectTaskScheduleService
                 ? ($input['start_date'] ?? $effective->toDateString())
                 : $effective->toDateString();
             abort_if($previous !== null && $from < $previous->effective_from, 409, 'The new effective date cannot precede the latest version.');
-            if (isset($input['end_date'], $input['start_date']) && $input['end_date'] < $input['start_date']) {
-                throw ValidationException::withMessages(['end_date' => 'The end date must not precede the start date.']);
-            }
+            $this->validateDates($input);
             if ($previous !== null) {
                 // Repeated same-day edits leave an empty superseded interval, not an overlap.
                 $previous->update(['effective_until' => $from]);
@@ -56,5 +54,12 @@ class ProjectTaskScheduleService
 
             return $version;
         });
+    }
+
+    public function validateDates(array $input): void
+    {
+        if (isset($input['end_date'], $input['start_date']) && $input['end_date'] < $input['start_date']) {
+            throw ValidationException::withMessages(['end_date' => 'The end date must not precede the start date.']);
+        }
     }
 }

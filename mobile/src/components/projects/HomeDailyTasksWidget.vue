@@ -19,6 +19,7 @@ import type {
 } from '@/types/projectTasks'
 import { projectDailyTasksApi } from '@/services/projectDailyTasksApi'
 import { projectsApi } from '@/services/projectsApi'
+import { useDailyTasksStore } from '@/stores/dailyTasks'
 import { useNotificationStore } from '@/stores/notifications'
 import type { Project } from '@/types/projects'
 import type { ProjectTask } from '@/types/projectTasks'
@@ -29,6 +30,7 @@ import './projectTasks.css'
 import './projectProgress.css'
 
 const notifications = useNotificationStore()
+const dailyTasks = useDailyTasksStore()
 const data = ref<DailyTasks | null>(null)
 const rows = ref<DailyTaskRow[]>([])
 const projects = ref<Record<number, Project>>({})
@@ -160,7 +162,7 @@ function setBusy(value: boolean): void {
 function remember(values: Project[]): void {
   for (const project of values) projects.value[project.id] = project
 }
-async function load(more = false): Promise<void> {
+async function load(more = false, force = false): Promise<void> {
   const request = ++sequence
   loading.value = true
   error.value = ''
@@ -168,8 +170,10 @@ async function load(more = false): Promise<void> {
     const requestedPage = more
       ? Math.max(1, (data.value?.pagination.page ?? 0) + (activePageDirty.value ? 0 : 1))
       : 1
-    const response = (await projectDailyTasksApi.list(requestedPage)).data
-    if (request !== sequence || disposed) return
+    const response = more
+      ? (await projectDailyTasksApi.list(requestedPage)).data
+      : structuredClone(await dailyTasks.load(force))
+    if (request !== sequence || disposed || !response) return
     if (more && data.value && response.date !== data.value.date) {
       void refresh()
       return
@@ -185,6 +189,8 @@ async function load(more = false): Promise<void> {
     }
     const sameDay = data.value?.date === response.date
     data.value = response
+    if (more && response.counts.today !== dailyTasks.todayCount)
+      dailyTasks.updateTodayCount(response.counts.today)
     remember(response.projects)
     rows.value =
       more && sameDay
@@ -222,7 +228,7 @@ async function loadCompleted(more = false): Promise<void> {
     ).data
     if (request !== completedSequence || disposed) return
     if (data.value && response.date !== data.value.date) {
-      await load()
+      await load(false, true)
       if (request !== completedSequence || disposed) return
     }
     completedPageDirty.value = false
@@ -257,7 +263,7 @@ async function refresh(): Promise<void> {
   completedPage.value = 0
   completedLoading.value = false
   completedPageDirty.value = false
-  await load()
+  await load(false, true)
   if (completedOpen.value && !disposed) await loadCompleted()
 }
 function reviewsFor(row: DailyTaskRow): CalendarReviews {
@@ -537,6 +543,7 @@ function occurrenceChanged(result: CalendarExecutionResult): void {
     overdueLast.value = Math.max(1, Math.ceil(data.value.counts.overdue / 10))
     completedLast.value = Math.max(1, Math.ceil(data.value.counts.completed / 20))
   }
+  dailyTasks.updateTodayCount(data.value.counts.today)
 }
 async function selectOccurrence(row: DailyTaskRow, selected: string): Promise<void> {
   // Preserve the existing explicit execution-date picker. Arrow navigation never calls this.
@@ -672,7 +679,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="daily-tasks" aria-label="Taskurile zilei">
+  <section id="daily-tasks" class="daily-tasks" aria-label="Taskurile zilei">
     <header class="daily-tasks__heading">
       <time
         class="daily-tasks__date-tile"

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   getOpen: vi.fn(),
   getList: vi.fn(),
   setItemChecked: vi.fn(),
+  closeList: vi.fn(),
   getConfig: vi.fn(),
 }))
 vi.mock('@/services/shoppingApi', () => ({ shoppingApi: mocks }))
@@ -16,9 +17,9 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
   RouterLink: { template: '<a><slot /></a>' },
 }))
-import FloatingShoppingList from '@/components/shopping/FloatingShoppingList.vue'
 import ShoppingListView from '@/views/ShoppingListView.vue'
 import { useActiveShoppingListStore } from '@/stores/activeShoppingList'
+import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notifications'
 
 const initial = {
@@ -51,9 +52,12 @@ const initial = {
 describe('shared shopping checkbox interaction', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    localStorage.setItem('jucans.current-shopping-list.1', '1')
+    useAuthStore().user = { id: 1, username: 'Daniel', avatar: null, is_admin: false }
     const server = structuredClone(initial)
     mocks.getOpen.mockReset().mockImplementation(async () => ({ data: [structuredClone(server)] }))
     mocks.getList.mockReset().mockImplementation(async () => ({ data: structuredClone(server) }))
+    mocks.closeList.mockReset()
     mocks.getConfig
       .mockReset()
       .mockResolvedValue({ units: { kilogram: { label: 'kg' }, piece: { label: 'buc' } } })
@@ -67,26 +71,24 @@ describe('shared shopping checkbox interaction', () => {
       })
   })
 
-  it('checks in the preview, shows purchased items in the full screen, and unchecks in both', async () => {
-    const store = useActiveShoppingListStore()
-    await store.load()
-    const floating = mount(FloatingShoppingList, { props: { expanded: true } })
-    await floating.find('input[aria-label="Marchează ca cumpărat: Roșii"]').setValue(true)
-    await flushPromises()
-    expect(floating.find('.shopping-list__purchased').text()).toContain('Roșii')
-    expect(floating.findAll('h2').map((h) => h.text())).toEqual(['🥛 Lactate', '✓ Cumpărate'])
-    expect(floating.text()).toContain('1 de cumpărat · 1 rețetă')
+  it('checks and unchecks products from both detail tabs', async () => {
     const full = mount(ShoppingListView)
     await flushPromises()
-    expect(full.find('.shopping-list__purchased input').element).toHaveProperty('checked', true)
-    await full.find('.shopping-list__purchased input').setValue(false)
+    await full.get('#shopping-item-1').setValue(true)
     await flushPromises()
-    expect(full.find('.shopping-list__purchased').exists()).toBe(false)
-    expect(floating.find('.shopping-list__purchased').exists()).toBe(false)
-    expect(floating.text()).toContain('2 de cumpărat · 1 rețetă')
-    expect(full.text()).toContain('1,5 kg')
+    expect(full.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('50')
+    await full
+      .findAll('[role="tab"]')
+      .find((button) => button.text().includes('Cumpărate'))!
+      .trigger('click')
+    await full.get('#shopping-item-1').setValue(false)
+    await flushPromises()
+    expect(full.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('0')
+    expect(mocks.setItemChecked.mock.calls).toEqual([
+      [1, 1, true],
+      [1, 1, false],
+    ])
     full.unmount()
-    floating.unmount()
   })
 
   it('moves optimistically, disables the moved checkbox and restores the category on failure', async () => {
@@ -98,13 +100,30 @@ describe('shared shopping checkbox interaction', () => {
     )
     const full = mount(ShoppingListView)
     await flushPromises()
+    const panel = full.get('[data-shopping-detail-items]').element
+    panel.scrollTop = 20
     await full.find('input[aria-label="Marchează ca cumpărat: Roșii"]').setValue(true)
+    expect(full.get('[role="tab"][aria-selected="true"]').text()).toContain('De cumpărat')
+    expect(panel.scrollTop).toBe(20)
+    expect(full.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('50')
+    await full
+      .findAll('[role="tab"]')
+      .find((button) => button.text().includes('Cumpărate'))!
+      .trigger('click')
     expect(full.find('.shopping-list__purchased').text()).toContain('Roșii')
     expect(full.find('.shopping-list__purchased input').attributes('disabled')).toBeDefined()
     reject(new Error('offline'))
     await flushPromises()
     expect(full.find('.shopping-list__purchased').exists()).toBe(false)
-    expect(useNotificationStore().notifications.at(-1)?.message).toContain('Nu am putut salva modificarea')
+    expect(full.get('[role="tab"][aria-selected="true"]').text()).toContain('Cumpărate')
+    expect(full.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('0')
+    expect(useNotificationStore().notifications.at(-1)?.message).toContain(
+      'Nu am putut salva modificarea',
+    )
+    await full
+      .findAll('[role="tab"]')
+      .find((button) => button.text().includes('De cumpărat'))!
+      .trigger('click')
     expect(full.find('input[aria-label="Marchează ca cumpărat: Roșii"]').element).toHaveProperty(
       'checked',
       false,
@@ -112,17 +131,19 @@ describe('shared shopping checkbox interaction', () => {
     full.unmount()
   })
 
-  it('keeps one alphabetical purchased section and the floating bar when all items are checked', async () => {
-    const store = useActiveShoppingListStore()
-    await store.load()
-    const floating = mount(FloatingShoppingList, { props: { expanded: true } })
-    await store.setChecked(1, true)
-    await store.setChecked(2, true)
+  it('marks 100% without closing the list or changing the selected tab', async () => {
+    const full = mount(ShoppingListView)
     await flushPromises()
-    expect(floating.findAll('h2').map((h) => h.text())).toEqual(['✓ Cumpărate'])
-    expect(floating.findAll('li strong').map((name) => name.text())).toEqual(['Ouă', 'Roșii'])
-    expect(floating.find('.floating-shopping__heading').text()).toContain('Totul cumpărat ✓')
-    expect(store.list?.items_count).toBe(2)
-    floating.unmount()
+    await full.get('#shopping-item-1').setValue(true)
+    await full.get('#shopping-item-2').setValue(true)
+    await flushPromises()
+    expect(full.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('100')
+    expect(full.find('.shopping-list__progress--complete').exists()).toBe(true)
+    expect(full.get('[role="tab"][aria-selected="true"]').text()).toContain('De cumpărat (0)')
+    expect(full.find('.shopping-list__close').exists()).toBe(true)
+    expect(mocks.closeList).not.toHaveBeenCalled()
+    expect(mocks.getOpen).toHaveBeenCalledTimes(1)
+    expect(mocks.getList).toHaveBeenCalledTimes(1)
+    full.unmount()
   })
 })

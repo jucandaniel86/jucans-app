@@ -1,6 +1,6 @@
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import { projectNoteConfigurationApi as api } from '@/services/projectNoteConfigurationApi'
-import type { ProjectNoteType } from '@/types/projectNoteConfiguration'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { ApiError } from '@/services/api'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import type {
   NoteConfigurationField,
   NoteCurrentState,
@@ -15,8 +15,17 @@ import {
   validateNoteField,
 } from '@/utils/progressNoteFields'
 
-export function useProgressNoteConfiguration(projectId: number, initial?: ProgressNote) {
-  const types = ref<ProjectNoteType[]>([])
+export function useProgressNoteConfiguration(
+  projectId: number,
+  initial?: ProgressNote,
+  accessChanged?: () => void,
+) {
+  const config = useProjectConfigurationStore()
+  const types = computed(() =>
+    (config.knownTypes(projectId) ?? []).filter(
+      (type) => type.project_id === projectId && !type.archived_at,
+    ),
+  )
   const typeId = ref<number | null>(initial?.note_type_id ?? null)
   const fields = ref<NoteConfigurationField[]>(initial?.configuration?.fields ?? [])
   const current = ref<NoteCurrentState | null>(initial?.current_configuration_state ?? null)
@@ -25,7 +34,9 @@ export function useProgressNoteConfiguration(projectId: number, initial?: Progre
   for (const field of fields.value) {
     const saved = originals.get(field.field_id) ?? null
     values[field.field_id] =
-      field.definition.type === 'number' && typeof saved === 'string' ? compactNoteNumber(saved) : saved
+      field.definition.type === 'number' && typeof saved === 'string'
+        ? compactNoteNumber(saved)
+        : saved
   }
   const typesLoading = ref(!initial)
   const fieldsLoading = ref(Boolean(initial?.note_type_id && initial.configuration))
@@ -39,6 +50,7 @@ export function useProgressNoteConfiguration(projectId: number, initial?: Progre
   const fieldErrors = ref<Record<number, string>>({})
   let initialized = Boolean(initial)
   let sequence = 0
+  let liveSequence = 0
   let disposed = false
   const selectedType = computed(() => types.value.find((type) => type.id === typeId.value))
   const template = computed(() =>
@@ -50,6 +62,7 @@ export function useProgressNoteConfiguration(projectId: number, initial?: Progre
     () =>
       (Boolean(initial && typeId.value === null) || !typesLoading.value) &&
       (!typesError.value || acceptedLegacy.value || Boolean(initial && typeId.value === null)) &&
+      (Boolean(initial?.note_type_id) || typeId.value === null || Boolean(selectedType.value)) &&
       !fieldsLoading.value &&
       !fieldsError.value,
   )
@@ -71,8 +84,11 @@ export function useProgressNoteConfiguration(projectId: number, initial?: Progre
         }),
     }
   }
-  async function configuredFields(id: number): Promise<NoteConfigurationField[]> {
-    const associations = await api.noteTypeFields(projectId, id)
+  async function configuredFields(
+    id: number,
+    mode: 'load' | 'refresh' = 'load',
+  ): Promise<NoteConfigurationField[]> {
+    const associations = await config.noteTypeFields(projectId, id, mode)
     const applicable = associations.data.filter(
       (row) => row.field.project_id === projectId && !row.field.archived_at,
     )
@@ -84,11 +100,13 @@ export function useProgressNoteConfiguration(projectId: number, initial?: Progre
         sort_order: row.sort_order,
         definition: row.field,
         options:
-          row.field.type === 'select' ? (await api.options(projectId, row.field_id)).data : [],
+          row.field.type === 'select'
+            ? (await config.options(projectId, row.field_id, mode)).data
+            : [],
       })),
     )
   }
-  async function selectType(id: number | null): Promise<void> {
+  async function selectType(id: number | null, mode: 'load' | 'refresh' = 'load'): Promise<void> {
     if (initial?.note_type_id) return
     const request = ++sequence
     typeId.value = id
@@ -103,84 +121,76 @@ export function useProgressNoteConfiguration(projectId: number, initial?: Progre
     }
     fieldsLoading.value = true
     try {
-      const configured = await configuredFields(id)
+      const configured = await configuredFields(id, mode)
       if (disposed || request !== sequence) return
-      fields.value = configured
-      current.value = {
-        note_type_archived_at: null,
-        fields: configured.map((field) => ({
-          field_id: field.field_id,
-          type: field.definition.type,
-          unit: field.definition.unit,
-          archived_at: field.definition.archived_at,
-          options: field.options.map((option) => ({
-            id: option.id,
-            archived_at: option.archived_at,
-          })),
-        })),
-      }
-      for (const field of configured) values[field.field_id] = null
+      applyConfiguration(configured)
     } catch (failure) {
-      if (!disposed && request === sequence)
+      if (!disposed && request === sequence) {
+        if (failure instanceof ApiError && failure.status === 403) accessChanged?.()
         fieldsError.value =
           failure instanceof Error
             ? failure.message
             : 'Nu am putut încărca câmpurile. Încearcă din nou.'
+      }
     } finally {
       if (!disposed && request === sequence) fieldsLoading.value = false
     }
   }
-  async function loadTypes(): Promise<void> {
+  function applyConfiguration(configured: NoteConfigurationField[]): void {
+    const historical = initial?.configuration?.fields ?? []
+    const capturedIds = new Set(historical.map((field) => field.field_id))
+    const active = new Map(configured.map((field) => [field.field_id, field]))
+    // Saved definitions, option labels and values remain tied to the historical snapshot.
+    fields.value = [
+      ...historical.map((field) => ({
+        ...field,
+        required: active.get(field.field_id)?.required ?? field.required,
+      })),
+      ...configured.filter((field) => !capturedIds.has(field.field_id)),
+    ]
+    for (const field of fields.value) {
+      if (Object.prototype.hasOwnProperty.call(values, field.field_id)) continue
+      const saved = originals.get(field.field_id) ?? null
+      values[field.field_id] =
+        field.definition.type === 'number' && typeof saved === 'string'
+          ? compactNoteNumber(saved)
+          : saved
+    }
+    current.value = {
+      note_type_archived_at: initial?.current_configuration_state?.note_type_archived_at ?? null,
+      fields: [
+        ...(initial?.current_configuration_state?.fields ?? []).filter(
+          (field) => !active.has(field.field_id),
+        ),
+        ...configured.map((field) => ({
+          field_id: field.field_id,
+          type: field.definition.type,
+          unit: field.definition.unit,
+          archived_at: field.definition.archived_at,
+          options: field.options.map(({ id, archived_at }) => ({ id, archived_at })),
+        })),
+      ],
+    }
+  }
+  async function loadTypes(mode: 'load' | 'retry' | 'refresh' = 'load'): Promise<void> {
     if (initial?.note_type_id) {
       if (!initial.configuration) return
       const request = ++sequence
       fieldsLoading.value = true
       fieldsError.value = ''
       try {
-        const configured = await configuredFields(initial.note_type_id)
+        const configured = await configuredFields(
+          initial.note_type_id,
+          mode === 'load' ? 'load' : 'refresh',
+        )
         if (disposed || request !== sequence) return
-        const historical = initial.configuration.fields
-        const capturedIds = new Set(historical.map((field) => field.field_id))
-        const active = new Map(configured.map((field) => [field.field_id, field]))
-        // Keep captured definitions/values, including detached or archived fields.
-        fields.value = [
-          ...historical.map((field) => ({
-            ...field,
-            required: active.get(field.field_id)?.required ?? field.required,
-          })),
-          ...configured.filter((field) => !capturedIds.has(field.field_id)),
-        ]
-        for (const field of fields.value) {
-          // An edit made while configuration is loading must not be overwritten.
-          if (Object.prototype.hasOwnProperty.call(values, field.field_id)) continue
-          const saved = originals.get(field.field_id) ?? null
-          values[field.field_id] =
-            field.definition.type === 'number' && typeof saved === 'string'
-              ? compactNoteNumber(saved)
-              : saved
-        }
-        current.value = {
-          note_type_archived_at: initial.current_configuration_state?.note_type_archived_at ?? null,
-          fields: [
-            ...(initial.current_configuration_state?.fields ?? []).filter(
-              (field) => !active.has(field.field_id),
-            ),
-            ...configured.map((field) => ({
-              field_id: field.field_id,
-              type: field.definition.type,
-              unit: field.definition.unit,
-              archived_at: field.definition.archived_at,
-              options: field.options.map((option) => ({
-                id: option.id,
-                archived_at: option.archived_at,
-              })),
-            })),
-          ],
-        }
+        applyConfiguration(configured)
       } catch (failure) {
-        if (!disposed && request === sequence)
+        if (!disposed && request === sequence) {
+          if (failure instanceof ApiError && failure.status === 403) accessChanged?.()
           fieldsError.value =
             failure instanceof Error ? failure.message : 'Nu am putut încărca câmpurile.'
+        }
       } finally {
         if (!disposed && request === sequence) fieldsLoading.value = false
       }
@@ -189,23 +199,60 @@ export function useProgressNoteConfiguration(projectId: number, initial?: Progre
     typesLoading.value = true
     typesError.value = ''
     try {
-      const response = await api.noteTypes(projectId)
+      await config.noteTypes(projectId, mode)
       if (disposed) return
-      types.value = response.data.filter(
-        (type) => type.project_id === projectId && !type.archived_at,
-      )
       if (!initialized) {
         initialized = true
         await selectType(types.value.find((type) => type.is_default)?.id ?? null)
       }
     } catch (failure) {
-      if (!disposed)
+      if (!disposed) {
+        if (failure instanceof ApiError && failure.status === 403) accessChanged?.()
         typesError.value =
           failure instanceof Error ? failure.message : 'Nu am putut încărca tipurile de note.'
+      }
     } finally {
       if (!disposed) typesLoading.value = false
     }
   }
+  watch(
+    () => {
+      const id = typeId.value
+      if (id === null || fieldsLoading.value) return
+      const associations = config.knownAssociations(projectId, id)
+      return {
+        associations,
+        options: associations?.map((row) =>
+          row.field.type === 'select' && !row.field.archived_at
+            ? config.knownOptions(projectId, row.field_id)
+            : undefined,
+        ),
+      }
+    },
+    async (live) => {
+      const refresh = ++liveSequence
+      const id = typeId.value
+      if (id === null || !live || fieldsLoading.value || fieldsError.value) return
+      if (!live.associations) {
+        applyConfiguration([])
+        fieldsError.value =
+          'Configurația proiectului nu mai este disponibilă. Reîncarcă formularul.'
+        return
+      }
+      const request = sequence
+      try {
+        const configured = await configuredFields(id)
+        if (!disposed && request === sequence && refresh === liveSequence)
+          applyConfiguration(configured)
+      } catch (failure) {
+        if (!disposed && request === sequence && refresh === liveSequence) {
+          if (failure instanceof ApiError && failure.status === 403) accessChanged?.()
+          fieldsError.value =
+            failure instanceof Error ? failure.message : 'Nu am putut încărca câmpurile.'
+        }
+      }
+    },
+  )
   function continueLegacy(): void {
     initialized = true
     acceptedLegacy.value = true

@@ -1,19 +1,19 @@
 <script setup lang="ts">
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import ProjectFieldSeriesChart from '@/components/projects/ProjectFieldSeriesChart.vue'
-import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
 import { projectFieldSeriesApi } from '@/services/projectFieldSeriesApi'
 import { ApiError } from '@/services/api'
 import { projectError } from '@/utils/projectPresentation'
 import { shiftDate, today } from '@/utils/projectTasks'
-import type { ProjectCustomField, ProjectNoteType } from '@/types/projectNoteConfiguration'
 import type { FieldSeries, FieldSeriesInterval } from '@/types/projectFieldSeries'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{ projectId: number }>()
 const emit = defineEmits<{ accessChanged: [] }>()
-const fields = ref<ProjectCustomField[]>([])
-const types = ref<ProjectNoteType[]>([])
+const fields = computed(() => config.knownFields(props.projectId)?.filter((item) => item.type === 'number') ?? [])
+const types = computed(() => config.knownTypes(props.projectId) ?? [])
 const field = ref('')
 const noteType = ref('')
 const to = ref(today('UTC'))
@@ -53,18 +53,12 @@ const invalidRange = computed(() => {
 function access(failure: unknown): void {
   if (failure instanceof ApiError && [401, 403].includes(failure.status)) emit('accessChanged')
 }
-async function loadOptions(): Promise<void> {
+async function loadOptions(mode: 'load' | 'retry' = 'load'): Promise<void> {
   const request = ++optionsSequence
   loadingOptions.value = true
   optionsError.value = ''
   try {
-    const [fieldResponse, typeResponse] = await Promise.all([
-      projectNoteConfigurationApi.fields(props.projectId),
-      projectNoteConfigurationApi.noteTypes(props.projectId),
-    ])
-    if (disposed || request !== optionsSequence) return
-    fields.value = fieldResponse.data.filter((item) => item.type === 'number')
-    types.value = typeResponse.data
+    await Promise.all([config.fields(props.projectId, mode), config.noteTypes(props.projectId, mode)])
   } catch (failure) {
     if (disposed || request !== optionsSequence) return
     optionsError.value = projectError(failure, 'Nu am putut încărca lista câmpurilor.')
@@ -115,8 +109,6 @@ watch(
   () => props.projectId,
   () => {
     sequence++
-    fields.value = []
-    types.value = []
     field.value = ''
     noteType.value = ''
     report.value = null
@@ -139,7 +131,7 @@ onBeforeUnmount(() => {
     <p v-if="loadingOptions" role="status">Se încarcă lista câmpurilor…</p>
     <div v-else-if="optionsError" role="alert" class="projects-error">
       <p>{{ optionsError }}</p>
-      <AppButton variant="secondary" @click="loadOptions">Reîncearcă</AppButton>
+      <AppButton variant="secondary" @click="loadOptions('retry')">Reîncearcă</AppButton>
     </div>
     <p v-else-if="!fields.length" class="projects-muted">
       Proiectul nu are câmpuri numerice configurate.

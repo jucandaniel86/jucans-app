@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import ProgressNoteConfirmDialog from './ProgressNoteConfirmDialog.vue'
-import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
 import { ApiError } from '@/services/api'
 import type { ProjectCustomField, ProjectCustomFieldOption } from '@/types/projectNoteConfiguration'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{
   projectId: number
   field?: ProjectCustomField
@@ -26,6 +27,7 @@ const loadError = ref('')
 const validationError = ref('')
 const syncError = ref('')
 const unknownCreate = ref(false)
+const saving = ref(false)
 const confirmation = ref<InstanceType<typeof ProgressNoteConfirmDialog> | null>(null)
 const id = useId()
 const persistedId = ref(props.field?.type === 'select' ? props.field.id : undefined)
@@ -64,12 +66,12 @@ function replace(options: ProjectCustomFieldOption[]): void {
   order.value = options.map((option) => option.id)
   baseline.value = snapshot()
 }
-async function load(): Promise<void> {
+async function load(mode: 'load' | 'refresh' = 'load'): Promise<void> {
   if (persistedId.value === undefined) return
   loading.value = true
   loadError.value = ''
   try {
-    const response = await projectNoteConfigurationApi.options(props.projectId, persistedId.value)
+    const response = await config.options(props.projectId, persistedId.value, mode)
     if (!disposed) {
       replace(response.data)
       unknownCreate.value = false
@@ -98,7 +100,7 @@ async function reload(): Promise<void> {
   )
     return
   try {
-    await load()
+    await load('refresh')
   } catch {
     /* Error remains visible; keep the existing draft. */
   }
@@ -156,7 +158,7 @@ function validate(): boolean {
   }
   return valid
 }
-async function save(fieldId: number): Promise<void> {
+async function persist(fieldId: number): Promise<void> {
   persistedId.value = fieldId
   if (props.field?.archived_at) return
   if (!validate())
@@ -169,7 +171,7 @@ async function save(fieldId: number): Promise<void> {
     row.error = ''
     try {
       if (row.id === undefined) {
-        const result = await projectNoteConfigurationApi.createOption(props.projectId, fieldId, {
+        const result = await config.createOption(props.projectId, fieldId, {
           label: row.label.trim(),
           sort_order: position,
         })
@@ -177,7 +179,7 @@ async function save(fieldId: number): Promise<void> {
         row.originalLabel = result.data.label
         row.originalArchived = result.data.archived_at !== null
       } else if (row.label.trim() !== row.originalLabel) {
-        const result = await projectNoteConfigurationApi.updateOption(
+        const result = await config.updateOption(
           props.projectId,
           fieldId,
           row.id,
@@ -187,8 +189,8 @@ async function save(fieldId: number): Promise<void> {
       }
       if (row.archived !== row.originalArchived) {
         const result = row.archived
-          ? await projectNoteConfigurationApi.archiveOption(props.projectId, fieldId, row.id!)
-          : await projectNoteConfigurationApi.restoreOption(props.projectId, fieldId, row.id!)
+          ? await config.archiveOption(props.projectId, fieldId, row.id!)
+          : await config.restoreOption(props.projectId, fieldId, row.id!)
         row.originalArchived = result.data.archived_at !== null
       }
     } catch (failure) {
@@ -208,7 +210,7 @@ async function save(fieldId: number): Promise<void> {
   if (JSON.stringify(ids) !== JSON.stringify(order.value)) {
     // The backend rejects incomplete lists, including IDs added by another writer.
     try {
-      await projectNoteConfigurationApi.reorderOptions(props.projectId, fieldId, { ids })
+      await config.reorderOptions(props.projectId, fieldId, { ids })
       order.value = [...ids]
       syncError.value = ''
     } catch (failure) {
@@ -216,8 +218,23 @@ async function save(fieldId: number): Promise<void> {
       throw failure
     }
   }
-  await load()
+  const options = config.knownOptions(props.projectId, fieldId)
+  if (options) replace(options)
 }
+async function save(fieldId: number): Promise<void> {
+  saving.value = true
+  try {
+    await persist(fieldId)
+  } finally {
+    saving.value = false
+  }
+}
+watch(
+  () => persistedId.value === undefined ? undefined : config.knownOptions(props.projectId, persistedId.value),
+  (options) => {
+    if (options && !saving.value && !loading.value && !dirty.value) replace(options)
+  },
+)
 onMounted(() => {
   if (persistedId.value !== undefined) void load().catch(() => {})
 })

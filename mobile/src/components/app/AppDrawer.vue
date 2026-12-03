@@ -7,6 +7,8 @@ import AvatarPicker from '@/components/user/AvatarPicker.vue'
 import UserAvatar from '@/components/user/UserAvatar.vue'
 import { MENU_SECTIONS, type MenuItem } from '@/config/menu'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectFavoritesStore } from '@/stores/projectFavorites'
+import { projectIcon } from '@/utils/projectPresentation'
 
 const props = defineProps<{
   open: boolean
@@ -26,6 +28,7 @@ const emit = defineEmits<{
 const closeButton = ref<HTMLButtonElement | null>(null)
 const pickerOpen = ref(false)
 const authStore = useAuthStore()
+const favorites = useProjectFavoritesStore()
 
 const visibleSections = computed(() =>
   MENU_SECTIONS.map((section) => ({
@@ -95,10 +98,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
 
     <nav class="app-drawer__nav" aria-label="Secțiuni">
       <template v-for="section in visibleSections" :key="section.id">
-        <div v-if="section.dividerBefore" class="app-drawer__divider" />
-
-        <div class="app-drawer__section" :class="{ 'app-drawer__section--grouped': section.label }">
-          <p v-if="section.label" class="app-drawer__label">{{ section.label }}</p>
+        <component
+          :is="section.label ? 'details' : 'div'"
+          :class="{ 'app-drawer__section': section.label }"
+        >
+          <summary v-if="section.label" class="app-drawer__label">{{ section.label }}</summary>
 
           <template v-for="item in section.items" :key="item.id">
             <RouterLink
@@ -107,7 +111,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
               :to="{ name: item.routeName }"
               @click="$emit('close')"
             >
-              <HeartIcon v-if="item.icon === 'heart'" class="drawer-link__heart" />
+              <HeartIcon
+                v-if="item.icon === 'heart'"
+                class="drawer-link__heart"
+                aria-hidden="true"
+              />
               <span v-else class="drawer-link__mark" :class="item.markerClass" aria-hidden="true" />
               <span>{{ item.label }}</span>
             </RouterLink>
@@ -118,7 +126,27 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
               <span v-if="item.soon" class="drawer-link__soon">Curând</span>
             </button>
           </template>
-        </div>
+        </component>
+
+        <details
+          v-if="section.id === 'main' && favorites.projects.length"
+          class="app-drawer__section"
+          open
+        >
+          <summary class="app-drawer__label">Proiecte favorite</summary>
+          <RouterLink
+            v-for="project in favorites.projects"
+            :key="project.id"
+            class="drawer-link"
+            :to="{ name: 'project-detail', params: { id: project.id } }"
+            @click="$emit('close')"
+          >
+            <span class="drawer-link__project-icon" aria-hidden="true">{{
+              projectIcon(project.icon)
+            }}</span>
+            <span>{{ project.name }}</span>
+          </RouterLink>
+        </details>
       </template>
     </nav>
 
@@ -204,7 +232,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
   min-height: 48px;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: var(--space-4);
+  flex-shrink: 0;
+  margin-bottom: var(--space-1);
   padding: 0 var(--space-1) 0 var(--space-3);
 }
 
@@ -233,41 +262,61 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
 }
 
 .app-drawer__nav {
-  display: grid;
-  gap: var(--space-1);
+  min-height: 0;
+  flex: 1 1 auto;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .app-drawer__section {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.app-drawer__section--grouped {
-  margin-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
 }
 
 .app-drawer__label {
-  margin: 0;
-  padding: 0 var(--space-3) var(--space-1);
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: var(--space-3);
   color: var(--color-text-muted);
-  font-size: 0.75rem;
-  font-weight: 800;
-  text-transform: uppercase;
+  font-size: 0.875rem;
+  font-weight: 750;
+  list-style: none;
+  cursor: pointer;
+}
+
+.app-drawer__label::-webkit-details-marker {
+  display: none;
+}
+
+.app-drawer__label::after {
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 3px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  content: '';
+  transform: rotate(-45deg);
+}
+
+.app-drawer__section[open] > .app-drawer__label::after {
+  transform: rotate(45deg);
 }
 
 .drawer-link {
   display: grid;
   width: 100%;
-  min-height: 48px;
-  padding: 0 var(--space-3);
+  min-height: 44px;
+  padding: var(--space-1) var(--space-3);
   border: 0;
   border-radius: var(--radius-sm);
-  grid-template-columns: 12px minmax(0, 1fr) auto;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-3);
+  column-gap: var(--space-2);
   color: var(--color-text);
+  font-size: 0.9375rem;
   font-weight: 700;
+  overflow-wrap: anywhere;
   text-align: left;
   text-decoration: none;
   background: transparent;
@@ -291,6 +340,17 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
   transform: scale(0.98);
 }
 
+.drawer-link__mark,
+.drawer-link__heart,
+.drawer-link__project-icon {
+  justify-self: center;
+}
+
+.drawer-link__project-icon {
+  font-size: 1rem;
+  line-height: 1;
+}
+
 .drawer-link__mark {
   width: 10px;
   height: 10px;
@@ -298,8 +358,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
 }
 
 .drawer-link__heart {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   fill: var(--color-pink);
 }
 
@@ -324,15 +384,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
   background: #f2f1ee;
 }
 
-.app-drawer__divider {
-  height: 1px;
-  margin: var(--space-4) var(--space-3);
-  background: var(--color-border);
-}
-
 .app-drawer__footer {
   display: grid;
-  margin-top: auto;
+  flex-shrink: 0;
   padding: var(--space-4) var(--space-2) 0;
   border-top: 1px solid var(--color-border);
   gap: var(--space-3);

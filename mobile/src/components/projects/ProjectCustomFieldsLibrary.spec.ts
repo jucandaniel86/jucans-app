@@ -1,17 +1,21 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ProjectCustomFieldsLibrary from './ProjectCustomFieldsLibrary.vue'
 import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { ApiError } from '@/services/api'
 import type { Project } from '@/types/projects'
 import type { ProjectCustomField } from '@/types/projectNoteConfiguration'
 
+vi.mock('@/services/projectsApi', () => ({ projectsApi: { get: vi.fn().mockResolvedValue({}) } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
 
 vi.mock('@/services/projectNoteConfigurationApi', () => ({
   projectNoteConfigurationApi: {
     fields: vi.fn(),
+    createField: vi.fn(),
     options: vi.fn(),
     archiveField: vi.fn(),
     restoreField: vi.fn(),
@@ -51,6 +55,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   vi.mocked(projectNoteConfigurationApi.fields).mockResolvedValue({ data: [] })
 })
@@ -65,6 +70,7 @@ it('shows a loading state without flashing empty content', async () => {
   expect(wrapper.get('[role="status"]').text()).toContain('Se încarcă')
   expect(wrapper.get('section').attributes('aria-busy')).toBe('true')
   expect(wrapper.text()).not.toContain('nu are încă')
+  await flushPromises()
   expect(projectNoteConfigurationApi.fields).toHaveBeenCalledExactlyOnceWith(12)
   request.resolve({ data: [field] })
   await flushPromises()
@@ -225,6 +231,7 @@ it('shows compact create/edit controls for all four field types', async () => {
   const menu = wrapper.get('details').element as HTMLDetailsElement
   menu.open = true
   await wrapper.get('[aria-label="Editează câmpul Energie"]').trigger('click')
+  await flushPromises()
   expect(menu.open).toBe(false)
   const editor = wrapper.findComponent({ name: 'ProjectCustomFieldEditor' })
   expect(editor.props('field')).toEqual(field)
@@ -245,7 +252,7 @@ it.each([
     expect(wrapper.find('button').exists()).toBe(false)
   },
 )
-it('refreshes the library after success without changing its ordering or reloading the page', async () => {
+it('updates the library after success without a follow-up GET', async () => {
   vi.mocked(projectNoteConfigurationApi.fields)
     .mockResolvedValueOnce({ data: [] })
     .mockResolvedValueOnce({ data: [field] })
@@ -255,10 +262,12 @@ it('refreshes the library after success without changing its ordering or reloadi
   const editor = wrapper.findComponent({ name: 'ProjectCustomFieldEditor' })
   expect(editor.props('project')).toEqual(ownerProject)
   expect(editor.props('field')).toBeUndefined()
+  vi.mocked(projectNoteConfigurationApi.createField).mockResolvedValue({ data: field })
+  await useProjectConfigurationStore().createField(12, { name: field.name, key: field.key, type: field.type })
   editor.vm.$emit('saved', field)
   await flushPromises()
   expect(wrapper.findComponent({ name: 'ProjectCustomFieldEditor' }).exists()).toBe(false)
-  expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(2)
+  expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(1)
   expect(wrapper.findAll('li')).toHaveLength(1)
   expect(wrapper.get('li').text()).toContain('Energie')
 })
@@ -285,7 +294,7 @@ it('confirms field archive, preserves history messaging and refreshes the same f
   await confirmationButton(wrapper, 'Arhivează').trigger('click')
   await flushPromises()
   expect(projectNoteConfigurationApi.archiveField).toHaveBeenCalledExactlyOnceWith(12, 7)
-  expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(2)
+  expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(1)
   expect(wrapper.get('.custom-field--archived').text()).toContain('Arhivat')
 })
 it('restores an archived field with the same ID without creating a replacement', async () => {

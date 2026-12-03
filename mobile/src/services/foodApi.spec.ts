@@ -106,7 +106,6 @@ describe('foodApi recipe multipart requests', () => {
       missingCategory: true,
       isShoppable: false,
     })
-    await foodApi.listShoppingCategories()
     await foodApi.updateAdminIngredient(9, {
       name: 'Sare fină',
       default_unit: 'gram',
@@ -121,7 +120,6 @@ describe('foodApi recipe multipart requests', () => {
       1,
       '/admin/ingredients?search=sare&page=3&per_page=20&missing_unit=1&missing_category=1&is_shoppable=0',
     )
-    expect(apiMocks.get).toHaveBeenNthCalledWith(2, '/admin/shopping-categories')
     expect(apiMocks.patch).toHaveBeenCalledWith('/admin/ingredients/9', {
       name: 'Sare fină',
       default_unit: 'gram',
@@ -135,7 +133,7 @@ describe('foodApi recipe multipart requests', () => {
       target_ingredient_id: 12,
     })
     expect(apiMocks.get).toHaveBeenNthCalledWith(
-      3,
+      2,
       '/admin/recipe-ingredient-reviews?search=rosii&page=2&per_page=10',
     )
   })

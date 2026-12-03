@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -12,6 +13,7 @@ import type {
   ProjectNoteType,
   ProjectNoteTypeField,
 } from '@/types/projectNoteConfiguration'
+vi.mock('@/services/projectsApi', () => ({ projectsApi: { get: vi.fn().mockResolvedValue({}) } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
 vi.mock('@/services/projectNoteConfigurationApi', () => ({
   projectNoteConfigurationApi: {
@@ -118,6 +120,7 @@ async function newField() {
   await click('Creează câmp nou')
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   serverRows = [association(field), association(archived)]
   vi.mocked(api.noteTypeFields).mockImplementation(async () => ({ data: [...serverRows] }))

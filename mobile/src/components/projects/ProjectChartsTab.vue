@@ -118,4 +118,21 @@ onBeforeUnmount(() => {
 .configured-charts {
   padding-bottom: max(var(--space-3), env(safe-area-inset-bottom));
 }
+
+.configured-chart-range.project-date-columns {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.configured-chart-range input[type='date'] {
+  height: 44px;
+  padding: 0 6px;
+  font-size: 16px;
+}
+
+.configured-chart-range input[type='date']::-webkit-date-and-time-value {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  margin: 0;
+}
 </style>

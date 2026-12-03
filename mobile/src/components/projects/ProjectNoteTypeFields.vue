@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import ProjectCustomFieldEditor from './ProjectCustomFieldEditor.vue'
 import ProgressNoteConfirmDialog from './ProgressNoteConfirmDialog.vue'
-import { projectNoteConfigurationApi as api } from '@/services/projectNoteConfigurationApi'
 import { ApiError } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
 import type { Project } from '@/types/projects'
@@ -13,16 +13,21 @@ import type {
   ProjectNoteTypeField,
 } from '@/types/projectNoteConfiguration'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{
   project: Project
   noteType: ProjectNoteType
   readOnly?: boolean
   disabled?: boolean
 }>()
-const emit = defineEmits<{ changed: []; definitionsChanged: [] }>()
 const auth = useAuthStore()
-const rows = ref<ProjectNoteTypeField[]>([])
-const fields = ref<ProjectCustomField[]>([])
+const orderDraft = ref<number[]>()
+const rows = computed(() => {
+  const live = config.knownAssociations(props.project.id, props.noteType.id) ?? []
+  const order = orderDraft.value
+  return order ? [...live].sort((a, b) => order.indexOf(a.field_id) - order.indexOf(b.field_id)) : live
+})
+const fields = computed(() => config.knownFields(props.project.id) ?? [])
 const loading = ref(true)
 const loadError = ref('')
 const error = ref('')
@@ -80,14 +85,14 @@ function message(failure: unknown): string {
     ? `${failure.message} ${Object.values(failure.errors).flat().join(' ')}`.trim()
     : 'Operația nu a reușit. Verifică lista și încearcă din nou.'
 }
-async function load(): Promise<boolean> {
+async function load(mode: 'load' | 'refresh' = 'load'): Promise<boolean> {
   const request = ++sequence
   loading.value = true
   loadError.value = ''
   try {
-    const response = await api.noteTypeFields(props.project.id, props.noteType.id)
+    await config.noteTypeFields(props.project.id, props.noteType.id, mode)
     if (disposed || request !== sequence) return false
-    rows.value = response.data
+    orderDraft.value = undefined
     orderDirty.value = false
     unknownAttach.value = false
     return true
@@ -111,15 +116,14 @@ async function reload(): Promise<void> {
     }))
   )
     return
-  if (await load()) error.value = ''
+  if (await load('refresh')) error.value = ''
 }
-async function loadLibrary(): Promise<void> {
+async function loadLibrary(mode: 'load' | 'retry' | 'refresh' = 'load'): Promise<void> {
   const request = ++librarySequence
   libraryLoading.value = true
   libraryError.value = ''
   try {
-    const response = await api.fields(props.project.id)
-    if (!disposed && request === librarySequence) fields.value = response.data
+    await config.fields(props.project.id, mode)
   } catch (failure) {
     if (!disposed && request === librarySequence) libraryError.value = message(failure)
   } finally {
@@ -143,13 +147,11 @@ async function attach(field: ProjectCustomField): Promise<void> {
   busy.value = true
   error.value = ''
   try {
-    await api.attachField(props.project.id, props.noteType.id, {
+    await config.attachField(props.project.id, props.noteType.id, {
       field_id: field.id,
       required: required.value,
     })
     picker.value = false
-    emit('changed')
-    await load()
   } catch (failure) {
     error.value = message(failure)
     unknownAttach.value =
@@ -163,14 +165,12 @@ async function toggle(row: ProjectNoteTypeField): Promise<void> {
   busy.value = true
   error.value = ''
   try {
-    const response = await api.updateNoteTypeField(
+    await config.updateNoteTypeField(
       props.project.id,
       props.noteType.id,
       row.field_id,
       { required: !row.required },
     )
-    rows.value = rows.value.map((item) => (item.field_id === row.field_id ? response.data : item))
-    emit('changed')
   } catch (failure) {
     error.value = message(failure)
   } finally {
@@ -183,12 +183,11 @@ async function persistOrder(): Promise<void> {
   busy.value = true
   error.value = ''
   try {
-    const response = await api.reorderNoteTypeFields(props.project.id, props.noteType.id, {
+    await config.reorderNoteTypeFields(props.project.id, props.noteType.id, {
       ids: rows.value.map((row) => row.field_id),
     })
-    rows.value = response.data
+    orderDraft.value = undefined
     orderDirty.value = false
-    emit('changed')
   } catch (failure) {
     error.value = message(failure)
   } finally {
@@ -197,8 +196,10 @@ async function persistOrder(): Promise<void> {
 }
 async function move(index: number, direction: number): Promise<void> {
   if (locked.value || !rows.value[index + direction]) return
-  const [row] = rows.value.splice(index, 1)
-  rows.value.splice(index + direction, 0, row!)
+  const ids = rows.value.map((row) => row.field_id)
+  const [field] = ids.splice(index, 1)
+  ids.splice(index + direction, 0, field!)
+  orderDraft.value = ids
   orderDirty.value = true
   await persistOrder()
 }
@@ -218,9 +219,7 @@ async function detach(row: ProjectNoteTypeField): Promise<void> {
     )
       return
     if (!permitted.value || disposed) return
-    await api.detachField(props.project.id, props.noteType.id, row.field_id)
-    emit('changed')
-    await load()
+    await config.detachField(props.project.id, props.noteType.id, row.field_id)
   } catch (failure) {
     error.value = message(failure)
   } finally {
@@ -235,9 +234,9 @@ function create(): void {
 }
 async function createField(payload: CreateProjectCustomFieldPayload) {
   if (!permitted.value) throw new ApiError('Nu ai permisiunea să asociezi câmpuri.', 403)
-  if (payload.type === 'select') return api.createField(props.project.id, payload)
+  if (payload.type === 'select') return config.createField(props.project.id, payload)
   try {
-    const result = await api.createAndAttachField(props.project.id, props.noteType.id, {
+    const result = await config.createAndAttachField(props.project.id, props.noteType.id, {
       field: payload,
       required: required.value,
     })
@@ -264,18 +263,18 @@ async function attachPending(): Promise<void> {
   error.value = ''
   try {
     // Reconcile a possibly committed request before retrying attachment of this stable field ID.
-    if (!(await load())) return
+    if (!(await load(unknownAttach.value ? 'refresh' : 'load'))) return
     if (!rows.value.some((row) => row.field_id === pendingField.value!.id)) {
-      await api.attachField(props.project.id, props.noteType.id, {
+      await config.attachField(props.project.id, props.noteType.id, {
         field_id: pendingField.value.id,
         required: required.value,
       })
-      emit('changed')
-      if (!(await load())) return
     }
     pendingField.value = undefined
   } catch (failure) {
     error.value = message(failure)
+    unknownAttach.value =
+      !(failure instanceof ApiError) || failure.status === 0 || failure.status >= 500
   } finally {
     busy.value = false
   }
@@ -283,17 +282,14 @@ async function attachPending(): Promise<void> {
 async function created(field: ProjectCustomField): Promise<void> {
   creating.value = false
   picker.value = false
-  emit('definitionsChanged')
-  if (atomicFieldId.value === field.id) {
-    emit('changed')
-    await load()
-  } else {
+  if (atomicFieldId.value !== field.id) {
     pendingField.value = field
     await attachPending()
   }
 }
-function definitionChanged(): void {
-  emit('definitionsChanged')
+function uncertainCreation(): void {
+  void load('refresh')
+  void loadLibrary('refresh')
 }
 function cancelCreate(): void {
   creating.value = false
@@ -303,8 +299,7 @@ function cancelCreate(): void {
 watch(
   () => [props.project.id, props.noteType.id],
   () => {
-    rows.value = []
-    fields.value = []
+    orderDraft.value = undefined
     pendingField.value = undefined
     orderDirty.value = false
     unknownAttach.value = false
@@ -429,7 +424,7 @@ defineExpose({ blocking, unsettled, rows })
       <p v-if="libraryLoading" role="status">Se încarcă biblioteca…</p>
       <div v-else-if="libraryError" role="alert">
         <p>{{ libraryError }}</p>
-        <button type="button" @click="loadLibrary">Reîncearcă biblioteca</button>
+        <button type="button" @click="loadLibrary('retry')">Reîncearcă biblioteca</button>
       </div>
       <p v-else-if="!available.length" class="note-type-fields__hint">Niciun câmp disponibil.</p>
       <ul v-else>
@@ -453,7 +448,7 @@ defineExpose({ blocking, unsettled, rows })
       :create-field="createField"
       @saved="created"
       @cancel="cancelCreate"
-      @changed="definitionChanged"
+      @uncertain="uncertainCreation"
     />
     <ProgressNoteConfirmDialog
       v-if="permitted"

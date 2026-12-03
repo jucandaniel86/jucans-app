@@ -169,18 +169,20 @@ function confirmRemoval(member: ShoppingListUser): void {
 
 <template>
   <div v-if="list.is_creator" class="shopping-sharing">
-    <button
-      v-if="compact"
-      class="shopping-sharing__compact"
-      type="button"
-      :disabled="disabled"
-      aria-label="Partajare listă"
-      title="Partajare listă"
-      @click="open"
-    >
-      <span aria-hidden="true">↗</span>
-    </button>
-    <AppButton v-else variant="secondary" :disabled="disabled" @click="open">Partajare</AppButton>
+    <slot name="trigger" :open="open" :disabled="disabled">
+      <button
+        v-if="compact"
+        class="shopping-sharing__compact"
+        type="button"
+        :disabled="disabled"
+        aria-label="Partajare listă"
+        title="Partajare listă"
+        @click="open"
+      >
+        <span aria-hidden="true">↗</span>
+      </button>
+      <AppButton v-else variant="secondary" :disabled="disabled" @click="open">Partajare</AppButton>
+    </slot>
     <Teleport to="body">
       <dialog
         ref="dialog"

@@ -1,16 +1,21 @@
 // @vitest-environment happy-dom
 
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useAuthStore } from '@/stores/auth'
+
 const mocks = vi.hoisted(() => ({
   getConfig: vi.fn<() => Promise<unknown>>(),
-  listShoppingCategories: vi.fn<() => Promise<unknown>>(),
+  categories: vi.fn<() => Promise<unknown>>(),
   listAdminIngredients: vi.fn<(filters?: unknown) => Promise<unknown>>(),
   updateAdminIngredient: vi.fn<(ingredientId: number, payload: unknown) => Promise<unknown>>(),
   previewIngredientMerge: vi.fn<() => Promise<unknown>>(),
   mergeIngredients: vi.fn<() => Promise<unknown>>(),
 }))
+
+vi.mock('@/services/shoppingApi', () => ({ shoppingApi: { categories: mocks.categories } }))
 
 vi.mock('@/services/foodApi', () => ({
   foodApi: mocks,
@@ -35,6 +40,8 @@ describe('AdminIngredientsView', () => {
   })
 
   beforeEach(() => {
+    setActivePinia(createPinia())
+    useAuthStore().user = { id: 1, username: 'admin', avatar: null, is_admin: true }
     intersectionCallback = undefined
     vi.stubGlobal(
       'IntersectionObserver',
@@ -54,7 +61,7 @@ describe('AdminIngredientsView', () => {
         piece: { name: 'Bucată', label: 'buc', aliases: [] },
       },
     })
-    mocks.listShoppingCategories.mockReset().mockResolvedValue({
+    mocks.categories.mockReset().mockResolvedValue({
       data: [
         { id: 2, name: 'Condimente', emoji: '🧂', sort_order: 1 },
         { id: 3, name: 'Legume', emoji: '🥕', sort_order: 2 },
@@ -92,7 +99,7 @@ describe('AdminIngredientsView', () => {
     await flushPromises()
 
     expect(mocks.getConfig).toHaveBeenCalled()
-    expect(mocks.listShoppingCategories).toHaveBeenCalled()
+    expect(mocks.categories).toHaveBeenCalled()
     expect(mocks.listAdminIngredients).toHaveBeenCalledWith({
       search: undefined,
       page: 1,

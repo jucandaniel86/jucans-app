@@ -7,13 +7,14 @@ import AppCard from '@/components/ui/AppCard.vue'
 import HomeDailyTasksWidget from '@/components/projects/HomeDailyTasksWidget.vue'
 import { foodApi } from '@/services/foodApi'
 import { useAuthStore } from '@/stores/auth'
-import type { FoodTag } from '@/types/food'
+import { useFoodTagsStore } from '@/stores/foodTags'
 
 const VISIBLE_TAG_LIMIT = 6
 
 const authStore = useAuthStore()
 const router = useRouter()
-const tags = ref<FoodTag[]>([])
+const foodTags = useFoodTagsStore()
+const tags = computed(() => foodTags.data)
 const selectedTagIds = ref<number[]>([])
 const matchingCount = ref<number | null>(null)
 const showAllTags = ref(false)
@@ -73,21 +74,26 @@ async function loadCount(): Promise<void> {
   }
 }
 
-async function loadWidget(): Promise<void> {
+async function loadWidget(retry = false): Promise<void> {
+  const request = ++countRequest
   loading.value = true
   error.value = ''
 
   try {
-    const [tagResponse, recipeResponse] = await Promise.all([
-      foodApi.listTags(),
-      foodApi.listRecipes({ page: 1, perPage: 1 }),
+    const [, recipeResponse] = await Promise.all([
+      foodTags.loadWithCounts(retry),
+      foodApi.listRecipes({
+        ...(selectedTagIds.value.length ? { tags: selectedTagIds.value } : {}),
+        page: 1,
+        perPage: 1,
+      }),
     ])
-    tags.value = tagResponse.data
-    matchingCount.value = recipeResponse.meta.total
+    if (request === countRequest) matchingCount.value = recipeResponse.meta.total
   } catch {
-    tags.value = []
-    matchingCount.value = null
-    error.value = 'Nu am putut încărca opțiunile.'
+    if (request === countRequest) {
+      matchingCount.value = null
+      error.value = 'Nu am putut încărca opțiunile.'
+    }
   } finally {
     loading.value = false
   }
@@ -124,7 +130,7 @@ watch(selectedTagIds, () => {
   countTimer = window.setTimeout(loadCount, 300)
 })
 
-onMounted(loadWidget)
+onMounted(() => loadWidget())
 onBeforeUnmount(() => {
   window.clearTimeout(countTimer)
   countRequest++
@@ -159,7 +165,9 @@ onBeforeUnmount(() => {
           @click="toggleTag(tag.id)"
         >
           <span v-if="tag.emoji" aria-hidden="true">{{ tag.emoji }}</span>
-          {{ tag.name }} ({{ tag.recipe_count ?? 0 }})
+          {{ tag.name }}<template v-if="foodTags.countsCurrent && tag.recipe_count !== undefined">
+            ({{ tag.recipe_count }})
+          </template>
         </button>
         <button
           v-if="hasMoreTags"
@@ -185,6 +193,9 @@ onBeforeUnmount(() => {
           {{ randomLabel }}
         </AppButton>
         <p v-if="error" class="food-card__error" role="alert">{{ error }}</p>
+        <AppButton v-if="foodTags.status === 'error'" variant="secondary" @click="loadWidget(true)">
+          Încearcă din nou
+        </AppButton>
       </div>
     </AppCard>
   </section>

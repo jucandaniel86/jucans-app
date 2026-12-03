@@ -1,16 +1,18 @@
 <script setup lang="ts">
+import { RouterLink } from 'vue-router'
 import UserAvatar from '@/components/user/UserAvatar.vue'
+import { version } from '../../../package.json'
 
 defineProps<{
   username: string
   avatar: string | null
+  dailyTasksCount: number
   showShopping?: boolean
   shoppingCount?: number
 }>()
 
 defineEmits<{
   openMenu: []
-  openShopping: []
 }>()
 </script>
 
@@ -28,27 +30,54 @@ defineEmits<{
         <span />
       </button>
 
-      <div class="app-header__brand" aria-label="Jucans">
-        Jucans<span aria-hidden="true">.</span>
+      <div class="app-header__brand">
+        <span class="app-header__brand-name">Jucans<span aria-hidden="true">.</span></span>
+        <span class="app-header__version">v{{ version }}</span>
       </div>
 
       <div class="app-header__actions">
-        <button
+        <RouterLink
+          class="app-header__daily-tasks app-header__shortcut"
+          :to="{ name: 'home', hash: '#daily-tasks' }"
+          :aria-label="`Taskurile zilei: ${dailyTasksCount} de finalizat astăzi`"
+        >
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m3 6 2 2 4-4M13 6h8m-8 6h8m-8 6h8M4 12h3m-3 6h3" />
+          </svg>
+          <span
+            v-if="dailyTasksCount"
+            class="app-header__daily-tasks-count app-header__badge"
+            aria-hidden="true"
+            >{{ dailyTasksCount }}</span
+          >
+        </RouterLink>
+        <RouterLink
           v-if="showShopping"
-          class="app-header__shopping"
-          type="button"
-          aria-haspopup="dialog"
+          class="app-header__shopping app-header__shortcut"
+          :to="{ name: 'shopping-list' }"
           :aria-label="`Deschide lista de cumpărături: ${shoppingCount ?? 0} produse necumpărate`"
-          @click="$emit('openShopping')"
         >
           <span aria-hidden="true">🛒</span>
-          <span class="app-header__shopping-count" aria-hidden="true">{{
-            shoppingCount ?? 0
-          }}</span>
-        </button>
+          <span
+            v-if="shoppingCount"
+            class="app-header__shopping-count app-header__badge"
+            aria-hidden="true"
+            >{{ shoppingCount }}</span
+          >
+        </RouterLink>
         <span class="app-header__username">
           <UserAvatar :avatar="avatar" :username="username" size="small" />
-          {{ username }}
+          <span class="app-header__username-label">{{ username }}</span>
         </span>
       </div>
     </div>
@@ -74,7 +103,7 @@ defineEmits<{
   margin: 0 auto;
   padding: 0 max(var(--space-4), env(safe-area-inset-right, 0px)) 0
     max(var(--space-4), env(safe-area-inset-left, 0px));
-  grid-template-columns: 48px minmax(0, 1fr) minmax(60px, auto);
+  grid-template-columns: 48px minmax(max-content, 1fr) minmax(0, auto);
   align-items: center;
 }
 
@@ -112,14 +141,24 @@ defineEmits<{
 }
 
 .app-header__brand {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
   justify-self: start;
   font-size: 1.32rem;
   font-weight: 850;
   letter-spacing: 0;
+  white-space: nowrap;
 }
 
-.app-header__brand span {
+.app-header__brand-name span {
   color: var(--color-pink);
+}
+
+.app-header__version {
+  color: var(--color-text-muted);
+  font-size: 10px;
+  font-weight: 500;
 }
 
 .app-header__actions {
@@ -129,7 +168,10 @@ defineEmits<{
   min-width: 0;
 }
 
-.app-header__shopping {
+.app-header__shortcut {
+  display: grid;
+  place-items: center;
+  text-decoration: none;
   position: relative;
   flex-shrink: 0;
   width: 44px;
@@ -142,7 +184,7 @@ defineEmits<{
   font-size: 1.35rem;
 }
 
-.app-header__shopping-count {
+.app-header__badge {
   position: absolute;
   top: 0;
   right: 0;
@@ -156,6 +198,7 @@ defineEmits<{
 }
 
 .app-header__username {
+  min-width: 0;
   max-width: 110px;
   overflow: hidden;
   color: var(--color-text-muted);
@@ -166,5 +209,17 @@ defineEmits<{
   align-items: center;
   justify-content: space-between;
   gap: 0.4rem;
+}
+
+.app-header__username-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 359px) {
+  .app-header__actions {
+    gap: var(--space-1);
+  }
 }
 </style>

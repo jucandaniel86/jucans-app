@@ -18,10 +18,12 @@ import ProjectChartsSettings from '@/components/projects/ProjectChartsSettings.v
 import { ApiError } from '@/services/api'
 import { projectsApi } from '@/services/projectsApi'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
+import { useProjectFavoritesStore } from '@/stores/projectFavorites'
+import { useProjectCategoriesStore } from '@/stores/projectCategories'
 import { useNotificationStore } from '@/stores/notifications'
 import type {
   Project,
-  ProjectCategory,
   ProjectExecutionType,
   ProjectProgressType,
 } from '@/types/projects'
@@ -35,6 +37,8 @@ import {
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const configuration = useProjectConfigurationStore()
+const favorites = useProjectFavoritesStore()
 const notifications = useNotificationStore()
 const editing = computed(() => route.name === 'project-edit')
 const tabs = [
@@ -53,8 +57,7 @@ const activeTab = computed<EditTab>(() =>
     : 'general',
 )
 const settingsVisited = ref(false)
-const fieldLibraryVersion = ref(0)
-const categories = ref<ProjectCategory[]>([])
+const categories = useProjectCategoriesStore()
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
@@ -77,7 +80,7 @@ const canEdit = computed(
 )
 const categoryOptions = computed(() => [
   { value: '', label: 'Alege categoria' },
-  ...categories.value.map((category) => ({ value: String(category.id), label: category.name })),
+  ...categories.data.map((category) => ({ value: String(category.id), label: category.name })),
 ])
 const iconOptions = computed(() =>
   projectIcons.some((icon) => icon.value === form.icon)
@@ -101,7 +104,7 @@ const back = computed(() =>
     : { name: 'projects' },
 )
 let sequence = 0
-async function load(): Promise<void> {
+async function load(retry = false): Promise<void> {
   const request = ++sequence
   loading.value = true
   loadError.value = ''
@@ -109,13 +112,20 @@ async function load(): Promise<void> {
   validation.value = {}
   project.value = null
   settingsVisited.value = false
+  const id = Number(route.params.id)
+  const session = auth.sessionRevision
   try {
-    const [categoryResponse, projectResponse] = await Promise.all([
-      projectsApi.categories(),
-      editing.value ? projectsApi.get(Number(route.params.id)) : Promise.resolve(null),
+    const [, projectResponse] = await Promise.all([
+      retry ? categories.retry() : categories.load(),
+      editing.value
+        ? configuration.checkProjectAccess(id, () => projectsApi.get(id)).catch((failure) => {
+            if (session === auth.sessionRevision && failure instanceof ApiError &&
+              [403, 404].includes(failure.status)) favorites.evict(id)
+            throw failure
+          })
+        : Promise.resolve(null),
     ])
     if (request !== sequence) return
-    categories.value = categoryResponse.data
     project.value = projectResponse?.data ?? null
     Object.assign(
       form,
@@ -145,6 +155,10 @@ async function load(): Promise<void> {
     if (request === sequence) loading.value = false
   }
 }
+function reloadEmptyCategories(): void {
+  categories.invalidate()
+  void load(true)
+}
 async function save(): Promise<void> {
   if (saving.value || !canEdit.value) return
   saving.value = true
@@ -161,9 +175,10 @@ async function save(): Promise<void> {
     }
     const response =
       editing.value && project.value
-        ? await projectsApi.update(project.value.id, payload)
+        ? await configuration.checkProjectAccess(project.value.id, () => projectsApi.update(project.value!.id, payload))
         : await projectsApi.create(payload)
     savedId = response.data.id
+    if (editing.value) favorites.synchronize(response.data)
     notifications.success(
       editing.value ? 'Proiectul a fost actualizat.' : 'Proiectul a fost creat.',
     )
@@ -241,7 +256,7 @@ watch(
     <p v-if="loading" role="status">Se încarcă…</p>
     <div v-else-if="loadError" class="projects-error" role="alert">
       <p>{{ loadError }}</p>
-      <AppButton variant="secondary" @click="load">Reîncarcă</AppButton>
+      <AppButton variant="secondary" @click="load(true)">Reîncarcă</AppButton>
     </div>
     <template v-else>
       <div
@@ -280,10 +295,10 @@ watch(
           <p>Doar proprietarul poate edita setările unui proiect activ.</p>
           <RouterLink class="projects-link" :to="back">Înapoi la proiect</RouterLink>
         </div>
-        <div v-else-if="!categories.length" class="projects-empty">
+        <div v-else-if="!categories.data.length" class="projects-empty">
           <h2>Nu sunt categorii disponibile</h2>
           <p>Crearea unui proiect necesită o categorie configurată pe server.</p>
-          <AppButton variant="secondary" @click="load">Reîncarcă</AppButton>
+          <AppButton variant="secondary" @click="reloadEmptyCategories">Reîncarcă</AppButton>
         </div>
         <form v-else ref="formElement" class="projects-form" @submit.prevent="save">
           <h2 v-if="editing">Setări generale</h2>
@@ -362,12 +377,11 @@ watch(
         <ProjectNoteTypesLibrary
           v-if="settingsVisited"
           :key="`types-${project.id}`"
-          @definitions-changed="fieldLibraryVersion++"
           :project="project"
         />
         <ProjectCustomFieldsLibrary
           v-if="settingsVisited"
-          :key="`${project.id}-${fieldLibraryVersion}`"
+          :key="project.id"
           :project-id="project.id"
           :project="project"
         />

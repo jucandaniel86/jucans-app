@@ -122,3 +122,17 @@ Final Design Rule
 When choosing between two equally usable layouts, prefer the more compact one.
 
 The goal is a polished, efficient interface that lets users accomplish tasks quickly, without excessive scrolling or visual clutter.
+
+## Architecture & Simplicity
+
+- Prefer the simplest implementation that satisfies the actual requirements.
+- Optimize for readability and maintainability before theoretical performance.
+- Prefer centralized, explicit logic over distributed abstractions.
+- A targeted API refresh after an infrequent mutation is acceptable.
+- Do not introduce infrastructure to solve hypothetical problems.
+- Avoid unnecessary abstraction layers, wrappers, factories and synchronization mechanisms.
+- Reuse existing stores, services and components.
+- Do not expand the requested scope.
+- When multiple solutions exist, prefer the one with the least code and fewest moving parts.
+- Before introducing a new architectural mechanism, explain why the existing architecture is insufficient.
+- Treat code reduction as a positive outcome when functionality and correctness are preserved.

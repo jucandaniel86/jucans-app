@@ -9,6 +9,7 @@ import type {
   ProjectTask,
   TaskCompletionEvent,
   TaskFilters,
+  TaskImportPreview,
   TaskOccurrence,
   TaskPage,
   TaskPayload,
@@ -42,6 +43,21 @@ export const projectTasksApi = {
   },
   create(project: number, payload: TaskPayload): Promise<ResourceItem<ProjectTask>> {
     return api.post(base(project), payload)
+  },
+  previewImport(project: number, document: unknown): Promise<ResourceItem<TaskImportPreview>> {
+    return api.post(`${base(project)}/import/preview`, { document })
+  },
+  confirmImport(
+    project: number,
+    document: unknown,
+    key: string,
+    signal: AbortSignal,
+  ): Promise<{ task_ids: number[] }> {
+    return api.post(
+      `${base(project)}/import`,
+      { document },
+      { headers: { 'Idempotency-Key': key }, signal },
+    )
   },
   update(
     project: number,

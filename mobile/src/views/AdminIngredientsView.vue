@@ -7,11 +7,12 @@ import AppInput from '@/components/ui/AppInput.vue'
 import AppSelect, { type SelectOption } from '@/components/ui/AppSelect.vue'
 import { ApiError } from '@/services/api'
 import { foodApi } from '@/services/foodApi'
+import { useFoodUnitsStore } from '@/stores/foodUnits'
+import { useShoppingCategoriesStore } from '@/stores/shoppingCategories'
 import type {
   AdminIngredient,
   AdminIngredientFilters,
   AdminIngredientPayload,
-  FoodUnit,
   IngredientMergeResponse,
   PaginationMeta,
   ShoppingCategory,
@@ -29,8 +30,8 @@ const ingredientFilterOptions = [
 type IngredientFilter = (typeof ingredientFilterOptions)[number]['value']
 
 const ingredients = ref<AdminIngredient[]>([])
-const categories = ref<ShoppingCategory[]>([])
-const units = ref<Record<string, FoodUnit>>({})
+const categories = useShoppingCategoriesStore()
+const units = useFoodUnitsStore()
 const pagination = ref<PaginationMeta | null>(null)
 const search = ref('')
 const activeFilter = ref<IngredientFilter>('all')
@@ -83,14 +84,14 @@ const resultLabel = computed(() => {
 })
 const unitOptions = computed<SelectOption[]>(() => [
   { value: NO_UNIT, label: 'Fără unitate implicită' },
-  ...Object.entries(units.value).map(([value, unit]) => ({
+  ...Object.entries(units.data).map(([value, unit]) => ({
     value,
     label: unit.label ? `${unit.name} (${unit.label})` : unit.name,
   })),
 ])
 const categoryOptions = computed<SelectOption[]>(() => [
   { value: NO_CATEGORY, label: 'Fără categorie' },
-  ...categories.value.map((category) => ({
+  ...categories.data.map((category) => ({
     value: String(category.id),
     label: `${category.emoji ? `${category.emoji} ` : ''}${category.name}`,
   })),
@@ -102,7 +103,7 @@ const canSave = computed(
 
 function displayUnit(unit: string | null): string {
   if (!unit) return 'Fără unitate'
-  return units.value[unit]?.label ?? units.value[unit]?.name ?? unit
+  return units.data[unit]?.label ?? units.data[unit]?.name ?? unit
 }
 
 function categoryLabel(category: ShoppingCategory | null): string {
@@ -188,17 +189,15 @@ function handleMerged(response: IngredientMergeResponse): void {
   }, 3500)
 }
 
-async function loadOptions(): Promise<void> {
+async function loadOptions(retry = false): Promise<void> {
   optionsLoading.value = true
   optionsError.value = ''
 
   try {
-    const [configResponse, categoryResponse] = await Promise.all([
-      foodApi.getConfig(),
-      foodApi.listShoppingCategories(),
+    await Promise.all([
+      retry ? units.retry() : units.load(),
+      retry ? categories.retry() : categories.load(),
     ])
-    units.value = configResponse.units
-    categories.value = categoryResponse.data
   } catch {
     optionsError.value = 'Nu am putut încărca unitățile și categoriile.'
   } finally {
@@ -355,7 +354,7 @@ onBeforeUnmount(() => {
 
     <div v-if="optionsError" class="page-message page-message--error" role="alert">
       <span>{{ optionsError }}</span>
-      <button type="button" @click="loadOptions">Încearcă din nou</button>
+      <button type="button" @click="loadOptions(true)">Încearcă din nou</button>
     </div>
 
     <label class="admin-ingredients__search">
@@ -546,7 +545,7 @@ onBeforeUnmount(() => {
     <IngredientMergeSheet
       v-if="mergeSource"
       :source="mergeSource"
-      :units="units"
+      :units="units.data"
       @close="closeMerge"
       @merged="handleMerged"
     />

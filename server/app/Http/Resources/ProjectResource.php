@@ -20,6 +20,7 @@ class ProjectResource extends JsonResource
             'default_execution_type' => $this->default_execution_type->value,
             'note_template' => $this->note_template,
             'status' => $this->status->value,
+            'is_favorite' => $this->whenHas('is_favorite', fn () => (bool) $this->is_favorite),
             'created_by' => $this->created_by,
             'owner' => $this->whenLoaded('owner', fn () => [
                 'id' => $this->owner->id,

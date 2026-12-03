@@ -1,19 +1,18 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import AppButton from '@/components/ui/AppButton.vue'
 import PencilIcon from '@/components/icons/pencilIcon.vue'
 import TrashIcon from '@/components/icons/trashIcon.vue'
 import ProjectChartEditor from '@/components/projects/ProjectChartEditor.vue'
-import { projectChartDefinitionsApi } from '@/services/projectChartDefinitionsApi'
-import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
 import { useNotificationStore } from '@/stores/notifications'
 import { useAuthStore } from '@/stores/auth'
 import { projectError } from '@/utils/projectPresentation'
 import type { Project } from '@/types/projects'
-import type { ProjectCustomField } from '@/types/projectNoteConfiguration'
 import type { ProjectChartDefinition } from '@/types/projectChartDefinitions'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{ project: Project }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const auth = useAuthStore()
@@ -21,8 +20,8 @@ const notifications = useNotificationStore()
 const writable = computed(
   () => props.project.status === 'active' && props.project.created_by === auth.user?.id,
 )
-const charts = ref<ProjectChartDefinition[]>([])
-const fields = ref<ProjectCustomField[]>([])
+const charts = computed(() => config.knownCharts(props.project.id) ?? [])
+const fields = computed(() => config.knownFields(props.project.id) ?? [])
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -34,18 +33,12 @@ function setBusy(value: boolean): void {
   busy.value = value
   emit('busy', value)
 }
-async function load(): Promise<void> {
+async function load(mode: 'load' | 'retry' = 'load'): Promise<void> {
   const request = ++sequence
   loading.value = true
   error.value = ''
   try {
-    const [definitions, available] = await Promise.all([
-      projectChartDefinitionsApi.list(props.project.id),
-      projectNoteConfigurationApi.fields(props.project.id),
-    ])
-    if (disposed || request !== sequence) return
-    charts.value = definitions.data
-    fields.value = available.data
+    await Promise.all([config.charts(props.project.id, mode), config.fields(props.project.id, mode)])
   } catch (failure) {
     if (!disposed && request === sequence)
       error.value = projectError(failure, 'Nu am putut încărca graficele.')
@@ -64,7 +57,6 @@ function close(): void {
 }
 function saved(): void {
   close()
-  void load()
 }
 async function remove(chart: ProjectChartDefinition): Promise<void> {
   if (busy.value || !writable.value) return
@@ -78,9 +70,8 @@ async function remove(chart: ProjectChartDefinition): Promise<void> {
       }))
     )
       return
-    await projectChartDefinitionsApi.delete(props.project.id, chart.id)
+    await config.deleteChart(props.project.id, chart.id)
     if (editing.value?.id === chart.id) close()
-    await load()
   } catch (failure) {
     error.value = projectError(failure)
   } finally {
@@ -89,9 +80,10 @@ async function remove(chart: ProjectChartDefinition): Promise<void> {
 }
 onBeforeRouteLeave(() => !busy.value)
 onBeforeRouteUpdate(() => !busy.value)
-onMounted(() => {
+watch(() => props.project.id, () => {
+  close()
   void load()
-})
+}, { immediate: true })
 onBeforeUnmount(() => {
   disposed = true
   sequence++
@@ -108,7 +100,7 @@ onBeforeUnmount(() => {
     <p v-if="loading" role="status">Se încarcă graficele…</p>
     <div v-if="error" class="projects-error" role="alert">
       <p>{{ error }}</p>
-      <AppButton variant="secondary" :disabled="busy" @click="load">Reîncearcă</AppButton>
+      <AppButton variant="secondary" :disabled="busy" @click="load('retry')">Reîncearcă</AppButton>
     </div>
     <ProjectChartEditor
       v-if="(creating || editing) && writable"

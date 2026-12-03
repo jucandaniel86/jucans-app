@@ -61,6 +61,7 @@ let wrapper: VueWrapper | undefined
 beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
+  localStorage.setItem('jucans.current-shopping-list.1', '10')
   setActivePinia(createPinia())
   useAuthStore().user = { id: 1, username: 'owner', avatar: null, is_admin: false }
   mocks.getOpen.mockResolvedValue({ data: [structuredClone(own)] })

@@ -22,6 +22,7 @@ export interface Project {
   default_execution_type: ProjectExecutionType
   note_template?: string | null
   status: ProjectStatus
+  is_favorite?: boolean
   created_by: number
   owner?: { id: number; username: string; avatar: string | null }
   last_activity_at: string

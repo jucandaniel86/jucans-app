@@ -1,26 +1,41 @@
 <script setup lang="ts">
-import { nextTick } from 'vue'
+import { computed, nextTick } from 'vue'
 import type { ShoppingListTab } from '@/types/shopping'
 
 const props = defineProps<{
   modelValue: ShoppingListTab
   itemsCount: number
+  purchasedCount?: number
   recipesCount: number
   panelId: string
 }>()
 const emit = defineEmits<{ 'update:modelValue': [tab: ShoppingListTab] }>()
+const tabs = computed<{ id: ShoppingListTab; label: string; count: number }[]>(() => {
+  if (props.purchasedCount === undefined) {
+    return [
+      { id: 'shopping', label: '🛒 Cumpărături', count: props.itemsCount },
+      { id: 'recipes', label: '🍳 Rețete', count: props.recipesCount },
+    ]
+  }
+  return [
+    { id: 'shopping', label: 'De cumpărat', count: props.itemsCount - props.purchasedCount },
+    { id: 'purchased', label: 'Cumpărate', count: props.purchasedCount },
+    { id: 'recipes', label: 'Rețete', count: props.recipesCount },
+  ]
+})
 
 async function keydown(event: KeyboardEvent): Promise<void> {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
-  const tab =
+  const index = tabs.value.findIndex(({ id }) => id === props.modelValue)
+  const length = tabs.value.length
+  const next =
     event.key === 'Home'
-      ? 'shopping'
+      ? 0
       : event.key === 'End'
-        ? 'recipes'
-        : props.modelValue === 'shopping'
-          ? 'recipes'
-          : 'shopping'
+        ? length - 1
+        : (index + (event.key === 'ArrowLeft' ? -1 : 1) + length) % length
+  const tab = tabs.value[next]!.id
   emit('update:modelValue', tab)
   await nextTick()
   document.getElementById(`${props.panelId}-${tab}`)?.focus()
@@ -28,28 +43,25 @@ async function keydown(event: KeyboardEvent): Promise<void> {
 </script>
 
 <template>
-  <div class="shopping-tabs" role="tablist" aria-label="Conținutul listei" @keydown="keydown">
+  <div
+    class="shopping-tabs"
+    :class="{ 'shopping-tabs--products': purchasedCount !== undefined }"
+    role="tablist"
+    aria-label="Conținutul listei"
+    @keydown="keydown"
+  >
     <button
-      :id="`${panelId}-shopping`"
+      v-for="tab in tabs"
+      :id="`${panelId}-${tab.id}`"
+      :key="tab.id"
       type="button"
       role="tab"
-      :aria-selected="modelValue === 'shopping'"
+      :aria-selected="modelValue === tab.id"
       :aria-controls="panelId"
-      :tabindex="modelValue === 'shopping' ? 0 : -1"
-      @click="emit('update:modelValue', 'shopping')"
+      :tabindex="modelValue === tab.id ? 0 : -1"
+      @click="emit('update:modelValue', tab.id)"
     >
-      <span>🛒 Cumpărături</span> <span>({{ itemsCount }})</span>
-    </button>
-    <button
-      :id="`${panelId}-recipes`"
-      type="button"
-      role="tab"
-      :aria-selected="modelValue === 'recipes'"
-      :aria-controls="panelId"
-      :tabindex="modelValue === 'recipes' ? 0 : -1"
-      @click="emit('update:modelValue', 'recipes')"
-    >
-      <span>🍳 Rețete</span> <span>({{ recipesCount }})</span>
+      <span>{{ tab.label }}</span> <span>({{ tab.count }})</span>
     </button>
   </div>
 </template>
@@ -84,5 +96,19 @@ async function keydown(event: KeyboardEvent): Promise<void> {
   border-bottom-color: var(--color-primary-strong);
   color: var(--color-primary-strong);
   background: var(--color-primary-soft);
+}
+.shopping-tabs--products {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.shopping-tabs--products button {
+  height: auto;
+  min-height: 44px;
+  padding: var(--space-1);
+}
+.shopping-tabs--products button[aria-selected='true'] {
+  background: transparent;
+}
+.shopping-tabs--products button:focus-visible {
+  outline-offset: -3px;
 }
 </style>

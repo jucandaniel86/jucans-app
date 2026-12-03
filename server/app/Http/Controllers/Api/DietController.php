@@ -21,7 +21,9 @@
   use App\Http\Resources\DietSourceResource;
   use App\Models\DailyStructure;
   use App\Models\Diet;
+  use App\Models\Recipe;
   use App\Services\DietService;
+  use Illuminate\Http\Request;
   use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
   use Illuminate\Support\Facades\DB;
   use Illuminate\Validation\ValidationException;
@@ -58,7 +60,7 @@
       );
 
       return DietResource::make(
-        $this->loadDiet($diet)
+        $this->loadDiet($diet, $request->user()->id)
       );
     }
 
@@ -67,10 +69,10 @@
      * @param Diet $diet
      * @return DietResource
      */
-    public function show(Diet $diet): DietResource
+    public function show(Request $request, Diet $diet): DietResource
     {
       return DietResource::make(
-        $this->loadDiet($diet)
+        $this->loadDiet($diet, $request->user()->id)
       );
     }
 
@@ -83,12 +85,13 @@
       return DailyStructureResource::collection(DailyStructure::all());
     }
 
-    private function loadDiet(Diet $diet): Diet
+    private function loadDiet(Diet $diet, int $userId): Diet
     {
       return $diet->load([
         'creator',
         'ingredients',
-        'recipes' => fn($q) => $q->with(['creator', 'tags', 'dailyStructures'])->orderBy('recipes.name')->orderBy('recipes.id'),
+        'recipes' => fn($q) => $q->with(['creator', 'tags', 'dailyStructures'])
+          ->withExists(Recipe::favoriteStatus($userId))->orderBy('recipes.name')->orderBy('recipes.id'),
         'sources' => fn($q) => $q->orderBy('id', 'desc'),
         'dailyStructure' => fn($q) => $q->with('structure'),
       ]);
@@ -323,11 +326,12 @@
       return $this->dietIngredientsResponse($diet);
     }
 
-    private function dietRecipesResponse(Diet $diet): AnonymousResourceCollection
+    private function dietRecipesResponse(Diet $diet, int $userId): AnonymousResourceCollection
     {
       return DietRecipeResource::collection(
         $diet->recipes()
           ->with(['creator', 'tags', 'dailyStructures'])
+          ->withExists(Recipe::favoriteStatus($userId))
           ->orderBy('recipes.name')
           ->orderBy('recipes.id')
           ->get()
@@ -346,7 +350,7 @@
         ]);
       }
 
-      return $this->dietRecipesResponse($diet);
+      return $this->dietRecipesResponse($diet, $request->user()->id);
     }
 
     public function updateDietRecipe(UpdateDietRecipeRequest $request, Diet $diet, int $recipeId): AnonymousResourceCollection
@@ -354,15 +358,15 @@
       $diet->recipes()->whereKey($recipeId)->firstOrFail();
       $diet->recipes()->updateExistingPivot($recipeId, $request->validated());
 
-      return $this->dietRecipesResponse($diet);
+      return $this->dietRecipesResponse($diet, $request->user()->id);
     }
 
-    public function deleteDietRecipe(Diet $diet, int $recipeId): AnonymousResourceCollection
+    public function deleteDietRecipe(Request $request, Diet $diet, int $recipeId): AnonymousResourceCollection
     {
       $diet->recipes()->whereKey($recipeId)->firstOrFail();
       $diet->recipes()->detach($recipeId);
 
-      return $this->dietRecipesResponse($diet);
+      return $this->dietRecipesResponse($diet, $request->user()->id);
     }
 
   }

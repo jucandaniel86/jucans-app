@@ -21,7 +21,6 @@ import DietDetailView from '@/views/diets/DietDetailView.vue'
 
 declare module 'vue-router' {
   interface RouteMeta {
-    shoppingList?: 'floating' | 'header' | 'hidden'
     recipeListing?: boolean
   }
 }
@@ -32,6 +31,11 @@ const router = createRouter({
     // Recipes restores its entry's scroll only after its async list has rendered.
     if (to.meta.recipeListing) return false
     if (to.name === 'recipe-detail') return savedPosition ?? { top: 0, left: 0 }
+    if (!savedPosition && to.name === 'home' && to.hash === '#daily-tasks')
+      return {
+        el: to.hash,
+        top: document.querySelector('.app-header')?.getBoundingClientRect().height ?? 0,
+      }
     return savedPosition ?? false
   },
   routes: [
@@ -39,44 +43,46 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: LoginView,
-      meta: { guestOnly: true, shoppingList: 'hidden' },
+      meta: { guestOnly: true },
     },
     {
       path: '/',
       component: AppLayout,
-      meta: { requiresAuth: true, shoppingList: 'header' },
+      meta: { requiresAuth: true },
       children: [
         {
           path: 'projects',
           name: 'projects',
           component: () => import('@/views/projects/ProjectsView.vue'),
-          meta: { shoppingList: 'hidden' },
         },
         {
           path: 'projects/create',
           name: 'project-create',
           component: () => import('@/views/projects/ProjectFormView.vue'),
-          meta: { shoppingList: 'hidden' },
         },
         {
           path: 'projects/:id(\\d+)/edit',
           name: 'project-edit',
           component: () => import('@/views/projects/ProjectFormView.vue'),
-          meta: { shoppingList: 'hidden' },
         },
         {
           path: 'projects/:id(\\d+)',
           name: 'project-detail',
           component: () => import('@/views/projects/ProjectDetailView.vue'),
-          meta: { shoppingList: 'hidden' },
         },
         {
           path: 'meditation',
           name: 'meditation',
           component: MeditationView,
-          meta: { requiresAdmin: true, shoppingList: 'hidden' },
+          meta: { requiresAdmin: true },
         },
         { path: 'shopping-lists', name: 'shopping-lists', component: ShoppingListsView },
+        {
+          path: 'shopping-lists/history',
+          name: 'shopping-history',
+          component: ShoppingListsView,
+          props: { showHistory: true },
+        },
         {
           path: 'diets-lists',
           name: 'diets-lists',
@@ -99,19 +105,18 @@ const router = createRouter({
           path: 'shopping-lists/:id',
           name: 'shopping-list-detail',
           component: ShoppingListView,
-          meta: { shoppingDetail: true, shoppingList: 'hidden' },
+          meta: { shoppingDetail: true },
         },
         {
           path: 'shopping-list',
           name: 'shopping-list',
           component: ShoppingListView,
-          meta: { shoppingDetail: true, shoppingList: 'hidden' },
+          meta: { shoppingDetail: true },
         },
         {
           path: '',
           name: 'home',
           component: HomeView,
-          meta: { shoppingList: 'floating' },
         },
         {
           path: 'recipes',
@@ -151,19 +156,19 @@ const router = createRouter({
           path: 'admin/authors',
           name: 'admin-authors',
           component: AdminAuthorsView,
-          meta: { requiresAdmin: true, shoppingList: 'hidden' },
+          meta: { requiresAdmin: true },
         },
         {
           path: 'admin/ingredients',
           name: 'admin-ingredients',
           component: AdminIngredientsView,
-          meta: { requiresAdmin: true, shoppingList: 'hidden' },
+          meta: { requiresAdmin: true },
         },
         {
           path: 'admin/recipe-reviews',
           name: 'admin-recipe-reviews',
           component: AdminRecipeReviewsView,
-          meta: { requiresAdmin: true, shoppingList: 'hidden' },
+          meta: { requiresAdmin: true },
         },
       ],
     },

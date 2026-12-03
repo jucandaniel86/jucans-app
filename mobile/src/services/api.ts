@@ -8,6 +8,7 @@ interface ErrorPayload {
 interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown
   phase?: 'restore' | 'login' | 'logout'
+  onSuccessStatus?: (status: number) => void
 }
 
 export class ApiError extends Error {
@@ -119,7 +120,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     headers.set('Authorization', `Bearer ${accessToken}`)
   }
 
-  const { body: _body, phase, ...fetchOptions } = options
+  const { body: _body, phase, onSuccessStatus, ...fetchOptions } = options
   const response = await fetchResponse(
     path,
     {
@@ -131,6 +132,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   )
 
   if (response.status === 204) {
+    onSuccessStatus?.(response.status)
     return undefined as T
   }
 
@@ -144,6 +146,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     )
   }
 
+  onSuccessStatus?.(response.status)
   return payload
 }
 
@@ -177,7 +180,11 @@ export const api = {
     return request<T>(path, options)
   },
 
-  post<T>(path: string, body?: unknown, options: Pick<RequestOptions, 'phase'> = {}): Promise<T> {
+  post<T>(
+    path: string,
+    body?: unknown,
+    options: Pick<RequestOptions, 'phase' | 'headers' | 'signal' | 'onSuccessStatus'> = {},
+  ): Promise<T> {
     return request<T>(path, { ...options, method: 'POST', body })
   },
 

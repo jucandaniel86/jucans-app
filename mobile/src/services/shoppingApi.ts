@@ -26,14 +26,14 @@ export const shoppingApi = {
   getOpen(): Promise<{ data: ShoppingListSummary[] }> {
     return api.get('/shopping-lists/open')
   },
-  createOwn(): Promise<ResourceItem<ShoppingListSummary>> {
-    return api.post('/shopping-lists')
+  createOwn(): Promise<ResourceItem<ActiveShoppingList>> {
+    return api.post('/shopping-lists', { new_list: true })
   },
   getShareableUsers(): Promise<{ data: { id: number; name: string }[] }> {
     return api.get('/shopping-lists/shareable-users')
   },
-  list(page = 1): Promise<ShoppingListsResponse> {
-    return api.get(`/shopping-lists?page=${page}`)
+  list(page = 1, historyOnly = false): Promise<ShoppingListsResponse> {
+    return api.get(`/shopping-lists?page=${page}${historyOnly ? '&status=closed' : ''}`)
   },
   getList(id: number): Promise<ResourceItem<ActiveShoppingList>> {
     return api.get(`/shopping-lists/${id}`)

@@ -379,4 +379,90 @@ class ProjectApiTest extends TestCase
         $this->patchJson("/api/projects/{$project->id}", ['name' => 'Denied'])->assertUnauthorized();
         $this->patchJson("/api/projects/{$project->id}/status", ['status' => 'completed'])->assertUnauthorized();
     }
+
+    public function test_favorites_are_idempotent_user_specific_and_accessible_in_new_sessions(): void
+    {
+        $project = $this->project();
+        $other = $this->otherUser();
+        $path = "/api/projects/{$project->id}/favorite";
+        $this->postJson($path)->assertOk()->assertJsonPath('data.is_favorite', true);
+        $this->postJson($path)->assertOk()->assertJsonPath('data.is_favorite', true);
+        $this->assertDatabaseCount('project_favorites', 1);
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonPath('data.0.id', $project->id);
+        $this->getJson('/api/projects')->assertOk()->assertJsonPath('data.0.is_favorite', true);
+
+        Sanctum::actingAs($other);
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonCount(0, 'data');
+        $this->postJson($path)->assertNotFound();
+        $project->collaborators()->create(['user_id' => $other->id, 'sharing_mode' => 'all_tasks']);
+        $this->getJson('/api/projects')->assertOk()->assertJsonPath('data.0.is_favorite', false);
+        $this->postJson($path)->assertOk()->assertJsonPath('data.is_favorite', true);
+        $this->assertDatabaseCount('project_favorites', 2);
+        $this->deleteJson($path)->assertOk()->assertJsonPath('data.is_favorite', false);
+        $this->deleteJson($path)->assertOk()->assertJsonPath('data.is_favorite', false);
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonCount(0, 'data');
+        Sanctum::actingAs($this->owner->fresh());
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonPath('data.0.id', $project->id);
+    }
+
+    public function test_favorites_omit_inactive_deleted_and_revoked_projects_and_expose_current_metadata(): void
+    {
+        $project = $this->project();
+        $other = $this->otherUser();
+        $collaborator = $project->collaborators()->create(['user_id' => $other->id, 'sharing_mode' => 'all_tasks']);
+        $path = "/api/projects/{$project->id}";
+        $this->postJson("{$path}/favorite")->assertOk();
+        $this->patchJson($path, ['name' => 'Renamed', 'icon' => 'heart'])->assertOk()
+            ->assertJsonPath('data.is_favorite', true);
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonPath('data.0.name', 'Renamed')
+            ->assertJsonPath('data.0.icon', 'heart');
+        $this->patchJson("{$path}/status", ['status' => 'archived'])->assertOk()
+            ->assertJsonPath('data.is_favorite', true);
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonCount(0, 'data');
+        $this->travel(1)->second();
+        $this->patchJson("{$path}/status", ['status' => 'active'])->assertOk();
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonCount(1, 'data');
+
+        Sanctum::actingAs($other);
+        $this->postJson("{$path}/favorite")->assertOk();
+        $collaborator->delete();
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonCount(0, 'data');
+        $this->deleteJson("{$path}/favorite")->assertNotFound();
+
+        $project->statusPeriods()->delete();
+        $project->delete();
+        $this->assertDatabaseMissing('project_favorites', ['project_id' => $project->id]);
+        Sanctum::actingAs($this->owner);
+        $this->getJson('/api/projects/favorites')->assertOk()->assertJsonCount(0, 'data');
+    }
+
+    public function test_project_search_filters_before_pagination_and_favorite_reads_do_not_add_queries_per_row(): void
+    {
+        $first = $this->project(['name' => 'Health 100%']);
+        $this->postJson("/api/projects/{$first->id}/favorite")->assertOk();
+        DB::enableQueryLog();
+        try {
+            $queryCount = function (string $path, int $size): int {
+                DB::flushQueryLog();
+                $this->getJson($path)->assertOk()->assertJsonCount($size, 'data');
+
+                return count(DB::getQueryLog());
+            };
+            $listingQueries = $queryCount('/api/projects', 1);
+            $favoriteQueries = $queryCount('/api/projects/favorites', 1);
+            for ($index = 0; $index < 8; $index++) {
+                $project = $this->project(['name' => "Health {$index}"]);
+                $this->postJson("/api/projects/{$project->id}/favorite")->assertOk();
+            }
+            $this->assertSame($listingQueries, $queryCount('/api/projects', 9));
+            $this->assertSame($favoriteQueries, $queryCount('/api/projects/favorites', 9));
+        } finally {
+            DB::disableQueryLog();
+        }
+        $this->getJson('/api/projects?search=Health&per_page=3&page=2')->assertOk()
+            ->assertJsonCount(3, 'data')->assertJsonPath('meta.total', 9)->assertJsonPath('meta.current_page', 2);
+        $this->getJson('/api/projects?search=100%25')->assertOk()->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $first->id);
+    }
+
 }

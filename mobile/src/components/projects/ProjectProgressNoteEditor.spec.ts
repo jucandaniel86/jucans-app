@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -87,6 +88,7 @@ async function typeObservation(value = 'Changed') {
   await flushPromises()
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   vi.stubGlobal(
     'fetch',

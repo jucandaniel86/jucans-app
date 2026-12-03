@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import AppButton from '@/components/ui/AppButton.vue'
@@ -7,23 +8,20 @@ import AppTextarea from '@/components/ui/AppTextarea.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import ProjectNoteTypeFields from './ProjectNoteTypeFields.vue'
 import ProgressNoteConfirmDialog from './ProgressNoteConfirmDialog.vue'
-import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
 import { ApiError } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
 import type { Project } from '@/types/projects'
 import type {
   ProjectNoteType,
-  ProjectCustomFieldOption,
   UpdateProjectNoteTypePayload,
 } from '@/types/projectNoteConfiguration'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{ project: Project; noteType?: ProjectNoteType }>()
 const emit = defineEmits<{
   saved: [noteType: ProjectNoteType]
   cancel: []
   uncertain: []
-  definitionsChanged: []
-  associationsChanged: []
 }>()
 const auth = useAuthStore()
 const initial = props.noteType
@@ -47,7 +45,11 @@ const form = reactive({
   shopping_provider_field_id: String(initial?.shopping_provider_field_id ?? ''),
   shopping_provider_option_id: String(initial?.shopping_provider_option_id ?? ''),
 })
-const shoppingOptions = ref<ProjectCustomFieldOption[]>([])
+const shoppingOptions = computed(() =>
+  form.is_shopping && form.shopping_provider_field_id
+    ? config.knownOptions(props.project.id, Number(form.shopping_provider_field_id)) ?? []
+    : [],
+)
 const shoppingLoading = ref(false)
 const shoppingError = ref('')
 let shoppingSequence = 0
@@ -70,19 +72,14 @@ const providerOptions = computed(() => [
     .filter((option) => !option.archived_at)
     .map((option) => ({ value: String(option.id), label: option.label })),
 ])
-async function loadShoppingOptions(): Promise<void> {
+async function loadShoppingOptions(mode: 'load' | 'retry' = 'load'): Promise<void> {
   const sequence = ++shoppingSequence
-  shoppingOptions.value = []
   shoppingError.value = ''
   shoppingLoading.value = false
   if (!form.is_shopping || !form.shopping_provider_field_id) return
   shoppingLoading.value = true
   try {
-    const response = await projectNoteConfigurationApi.options(
-      props.project.id,
-      Number(form.shopping_provider_field_id),
-    )
-    if (sequence === shoppingSequence) shoppingOptions.value = response.data
+    await config.options(props.project.id, Number(form.shopping_provider_field_id), mode)
   } catch {
     if (sequence === shoppingSequence)
       shoppingError.value = 'Nu am putut încărca opțiunile furnizorului.'
@@ -96,7 +93,7 @@ watch(
     if (previous !== undefined) form.shopping_provider_option_id = ''
   },
 )
-watch([() => form.is_shopping, () => form.shopping_provider_field_id], loadShoppingOptions, {
+watch([() => form.is_shopping, () => form.shopping_provider_field_id], () => void loadShoppingOptions(), {
   immediate: true,
 })
 onBeforeUnmount(() => {
@@ -196,8 +193,8 @@ async function save(): Promise<void> {
         ) as UpdateProjectNoteTypePayload)
       : data
     const response = initial
-      ? await projectNoteConfigurationApi.updateNoteType(props.project.id, initial.id, patch)
-      : await projectNoteConfigurationApi.createNoteType(props.project.id, data)
+      ? await config.updateNoteType(props.project.id, initial.id, patch)
+      : await config.createNoteType(props.project.id, data)
     complete.value = true
     emit('saved', response.data)
   } catch (failure) {
@@ -368,8 +365,6 @@ onBeforeUnmount(() => {
           :project="project"
           :note-type="initial"
           :disabled="busy || denied"
-          @definitions-changed="emit('definitionsChanged')"
-          @changed="emit('associationsChanged')"
         />
         <p v-else class="note-type-editor__fields-hint">
           Salvează tipul de notă, apoi deschide-l pentru a asocia câmpuri.
@@ -410,7 +405,7 @@ onBeforeUnmount(() => {
             <p v-if="shoppingLoading" role="status">Se încarcă opțiunile…</p>
             <p v-if="shoppingError" role="alert">
               {{ shoppingError }}
-              <button type="button" @click="loadShoppingOptions">Reîncearcă</button>
+              <button type="button" @click="loadShoppingOptions('retry')">Reîncearcă</button>
             </p>
           </template>
         </fieldset>

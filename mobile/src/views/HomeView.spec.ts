@@ -44,6 +44,21 @@ describe('HomeView random food widget', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('reuses tags on a warm revisit while loading the current recipe total', async () => {
+    const options = { global: { stubs: { HomeDailyTasksWidget: true } } }
+    const first = mount(HomeView, options)
+    await flushPromises()
+    expect(first.text()).toContain('Pui (12)')
+    first.unmount()
+    mocks.listRecipes.mockResolvedValueOnce({ meta: { total: 43 }, data: [] })
+    const second = mount(HomeView, options)
+    await flushPromises()
+    expect(second.text()).toContain('43 rețete disponibile')
+    expect(mocks.listTags).toHaveBeenCalledTimes(1)
+    expect(mocks.listRecipes).toHaveBeenCalledTimes(2)
+    second.unmount()
+  })
+
   it('updates the intersection count and navigates with selected tags', async () => {
     const wrapper = mount(HomeView, { global: { stubs: { HomeDailyTasksWidget: true } } })
     await flushPromises()

@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   getList: vi.fn(),
   getOpen: vi.fn(),
+  detachUser: vi.fn(),
+  exportText: vi.fn(),
+  getUsers: vi.fn(),
+  getShareableUsers: vi.fn(),
+  replace: vi.fn(),
   closeList: vi.fn(),
   getConfig: vi.fn(),
   setItemChecked: vi.fn(),
@@ -16,11 +21,12 @@ vi.mock('@/services/shoppingApi', () => ({ shoppingApi: mocks }))
 vi.mock('@/services/foodApi', () => ({ foodApi: { getConfig: mocks.getConfig } }))
 vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
-  useRouter: () => ({ push: mocks.push }),
+  useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
   RouterLink: { template: '<a><slot /></a>' },
 }))
 import ShoppingListView from '@/views/ShoppingListView.vue'
 import { useActiveShoppingListStore } from '@/stores/activeShoppingList'
+import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notifications'
 import type { ActiveShoppingList } from '@/types/shopping'
 import ShoppingListSharing from '@/components/shopping/ShoppingListSharing.vue'
@@ -48,6 +54,7 @@ const closed = {
 describe('shopping list history and closing', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    useAuthStore().user = { id: 1, username: 'Daniel', avatar: null, is_admin: false }
     mocks.route.params.id = '2'
     mocks.getList.mockReset().mockResolvedValue({ data: structuredClone(closed) })
     mocks.getOpen.mockReset().mockResolvedValue({ data: [] })
@@ -56,6 +63,11 @@ describe('shopping list history and closing', () => {
     mocks.push.mockReset()
     mocks.setItemChecked.mockReset()
     mocks.addManualItem.mockReset()
+    mocks.detachUser.mockReset().mockResolvedValue(undefined)
+    mocks.exportText.mockReset().mockResolvedValue({ status: 204, text: '' })
+    mocks.getUsers.mockReset().mockResolvedValue({ data: [] })
+    mocks.getShareableUsers.mockReset().mockResolvedValue({ data: [] })
+    mocks.replace.mockReset()
   })
   it('renders history read-only with checked state, date and quantities without replacing active data', async () => {
     const shopping = useActiveShoppingListStore()
@@ -63,7 +75,7 @@ describe('shopping list history and closing', () => {
     const wrapper = mount(ShoppingListView)
     await flushPromises()
     expect(wrapper.find('h1').text()).toBe('28 septembrie 2026')
-    expect(wrapper.text()).toContain('Închisă')
+    expect(wrapper.find('[role="img"][aria-label="Închisă"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('500 ml')
     expect(wrapper.find('input').attributes('disabled')).toBeDefined()
     expect(wrapper.find('input').element).toHaveProperty('checked', true)
@@ -105,7 +117,9 @@ describe('shopping list history and closing', () => {
     await wrapper.find('.shopping-list__close').trigger('click')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    expect(useNotificationStore().notifications.at(-1)?.message).toContain('Nu am putut închide lista')
+    expect(useNotificationStore().notifications.at(-1)?.message).toContain(
+      'Nu am putut închide lista',
+    )
     expect(useActiveShoppingListStore().list?.id).toBe(2)
     expect(mocks.push).not.toHaveBeenCalled()
   })
@@ -124,7 +138,7 @@ describe('shopping list history and closing', () => {
     await useActiveShoppingListStore().load()
     const wrapper = mount(ShoppingListView)
     await flushPromises()
-    expect(wrapper.text()).toContain('Partajată cu tine')
+    expect(wrapper.find('[role="img"][aria-label="Partajată cu tine"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Creată de daniel')
     await wrapper
       .findAll('button')
@@ -134,6 +148,10 @@ describe('shopping list history and closing', () => {
     expect(wrapper.find('.shopping-list__close').exists()).toBe(false)
     expect(wrapper.find('.shopping-sharing').exists()).toBe(false)
     expect(wrapper.find('.shopping-quick-add').exists()).toBe(true)
+    await wrapper
+      .findAll('[role="tab"]')
+      .find((tab) => tab.text().includes('Cumpărate'))!
+      .trigger('click')
     await wrapper.get('input[type="checkbox"]').setValue(false)
     await flushPromises()
     expect(mocks.setItemChecked).toHaveBeenCalledWith(2, 3, false)
@@ -148,7 +166,12 @@ describe('shopping list history and closing', () => {
       name: 'Dero',
       quantity: null,
       unit: null,
+      shopping_category_id: null,
     })
+    await wrapper
+      .findAll('[role="tab"]')
+      .find((tab) => tab.text().includes('De cumpărat'))!
+      .trigger('click')
     expect(wrapper.text()).toContain('Dero')
   })
   it('views another open list read-only until explicitly selected without changing current context', async () => {
@@ -158,6 +181,10 @@ describe('shopping list history and closing', () => {
     shopping.list = { ...closed, id: 1, status: 'open' } as ActiveShoppingList
     const wrapper = mount(ShoppingListView)
     await flushPromises()
+    await wrapper
+      .findAll('[role="tab"]')
+      .find((tab) => tab.text().includes('Cumpărate'))!
+      .trigger('click')
     expect(wrapper.text()).toContain('Lapte')
     expect(wrapper.text()).toContain('Folosește lista')
     expect(wrapper.get('input[type="checkbox"]').attributes('disabled')).toBeDefined()
@@ -174,8 +201,72 @@ describe('shopping list history and closing', () => {
     wrapper.getComponent(ShoppingListSharing).vm.$emit('updated', { id: 2, visibility: 'shared' })
     await flushPromises()
     expect(wrapper.text()).toContain('Lapte')
-    expect(wrapper.text()).toContain('Partajată')
+    expect(wrapper.find('[role="img"][aria-label="Partajată"]').exists()).toBe(true)
     await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
     expect(wrapper.text()).toContain('Supă')
+  })
+  it.each(['private', 'shared'] as const)(
+    'opens owner sharing and export from the %s list menu',
+    async (visibility) => {
+      mocks.getList.mockResolvedValue({ data: { ...closed, status: 'open', visibility } })
+      const wrapper = mount(ShoppingListView, { attachTo: document.body })
+      await flushPromises()
+      const menu = wrapper.get<HTMLDetailsElement>('.shopping-list__menu')
+      expect(menu.get('summary').attributes('aria-label')).toBe('Acțiuni listă')
+      expect(mocks.getUsers).not.toHaveBeenCalled()
+      expect(menu.text()).not.toContain('Părăsește lista')
+      menu.element.open = true
+      await menu.get('summary').trigger('keydown', { key: 'Escape' })
+      expect(menu.element.open).toBe(false)
+      menu.element.open = true
+      await menu
+        .findAll('button')
+        .find((button) => button.text() === 'Partajare')!
+        .trigger('click')
+      await flushPromises()
+      expect(menu.element.open).toBe(false)
+      const dialog = new DOMWrapper(
+        document.body.querySelector<HTMLDialogElement>('.shopping-sharing__dialog[open]')!,
+      )
+      expect(dialog.element.open).toBe(true)
+      expect(mocks.getUsers).toHaveBeenCalledExactlyOnceWith(2)
+      expect(mocks.getShareableUsers).toHaveBeenCalledTimes(1)
+      await dialog.get('.shopping-sharing__done').trigger('click')
+      menu.element.open = true
+      await menu
+        .findAll('button')
+        .find((button) => button.text() === 'Export')!
+        .trigger('click')
+      await flushPromises()
+      expect(mocks.exportText).toHaveBeenCalledExactlyOnceWith(2)
+      expect(menu.element.open).toBe(false)
+      expect(mocks.getList).toHaveBeenCalledExactlyOnceWith(2)
+      wrapper.unmount()
+    },
+  )
+
+  it('offers Leave to participants and keeps the existing membership confirmation', async () => {
+    const shared = {
+      ...closed,
+      status: 'open',
+      visibility: 'shared',
+      is_creator: false,
+      is_shared_with_me: true,
+    }
+    mocks.getList.mockResolvedValue({ data: shared })
+    const wrapper = mount(ShoppingListView)
+    await flushPromises()
+    const menu = wrapper.get<HTMLDetailsElement>('.shopping-list__menu')
+    expect(menu.text()).not.toContain('Partajare')
+    expect(menu.text()).toContain('Export')
+    menu.element.open = true
+    await menu.get('.shopping-list__leave').trigger('click')
+    expect(mocks.detachUser).not.toHaveBeenCalled()
+    expect(useNotificationStore().confirmations[0]?.title).toBe('Părăsești lista?')
+    useNotificationStore().resolveConfirmation(true)
+    await flushPromises()
+    expect(mocks.detachUser).toHaveBeenCalledExactlyOnceWith(2, 1)
+    expect(mocks.replace).toHaveBeenCalledExactlyOnceWith({ name: 'shopping-lists' })
+    wrapper.unmount()
   })
 })

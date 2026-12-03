@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -8,6 +9,7 @@ import { projectNoteConfigurationApi as api } from '@/services/projectNoteConfig
 import { ApiError } from '@/services/api'
 import type { Project } from '@/types/projects'
 import type { ProjectNoteType } from '@/types/projectNoteConfiguration'
+vi.mock('@/services/projectsApi', () => ({ projectsApi: { get: vi.fn().mockResolvedValue({}) } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
 vi.mock('@/services/projectNoteConfigurationApi', () => ({
   projectNoteConfigurationApi: {
@@ -87,6 +89,7 @@ async function answer(text: string) {
   await flushPromises()
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   vi.mocked(api.noteTypeFields).mockResolvedValue({ data: [] })
   vi.mocked(api.createNoteType).mockResolvedValue({ data: type })

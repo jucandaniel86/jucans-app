@@ -13,7 +13,8 @@ import AppButton from '@/components/ui/AppButton.vue'
 import { foodApi } from '@/services/foodApi'
 import { useAuthStore } from '@/stores/auth'
 import { useRecipeFavoritesStore } from '@/stores/recipeFavorites'
-import type { PaginationMeta, RecipeFilterConfig, RecipeSort, RecipeSummary } from '@/types/food'
+import { useRecipeFiltersStore } from '@/stores/recipeFilters'
+import type { PaginationMeta, RecipeSort, RecipeSummary } from '@/types/food'
 
 type QueryUpdateSource = 'search' | 'filters' | 'pagination' | 'sort'
 type FilterGroup = 'tags' | 'structure' | 'author'
@@ -39,8 +40,10 @@ const favorites = useRecipeFavoritesStore()
 const availableSortOptions = favoritesOnly
   ? sortOptions.filter((option) => option.value !== 'favorites_first')
   : sortOptions
-const filterConfig = ref<RecipeFilterConfig>()
-const filterConfigError = ref(false)
+const filterStore = useRecipeFiltersStore()
+const filterCatalog = favoritesOnly ? filterStore.favorites : filterStore.all
+const filterConfig = computed(() => filterCatalog.data)
+const filterConfigError = computed(() => filterCatalog.status === 'error')
 const recipes = ref<RecipeSummary[]>([])
 const pagination = ref<PaginationMeta | null>(null)
 const routeSearch = computed(() => (typeof route.query.q === 'string' ? route.query.q : ''))
@@ -66,7 +69,6 @@ const needsFavoriteRefresh = ref(false)
 const error = ref('')
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
 let requestSequence = 0
-let filterConfigSequence = 0
 let syncingRoute = false
 let interruptedLoad = false
 let pendingQueryUpdate: { path: string; source: QueryUpdateSource } | undefined
@@ -459,18 +461,16 @@ watch(
   },
 )
 
-async function loadFilterConfig(): Promise<void> {
-  const sequence = ++filterConfigSequence
-  filterConfigError.value = false
-  try {
-    const { recipe_filters } = await foodApi.getConfig({ recipeFilters: true, favoritesOnly })
-    if (disposed || sequence !== filterConfigSequence) return
-    filterConfig.value = recipe_filters
-    filterConfigError.value = recipe_filters === undefined
-  } catch {
-    if (!disposed && sequence === filterConfigSequence) filterConfigError.value = true
-  }
+function loadFilterConfig(retry = false): void {
+  filtersReady = (retry ? filterCatalog.retry() : filterCatalog.load()).catch(() => {})
 }
+
+watch(
+  () => [filterCatalog.status, authStore.user?.id] as const,
+  ([status]) => {
+    if (status === 'idle' && !disposed && route.name === listingName) loadFilterConfig()
+  },
+)
 
 function removeFavoriteFromResults(recipeId: number): boolean {
   const meta = pagination.value
@@ -498,8 +498,6 @@ watch(
   (mutation) => {
     if (!mutation || !requestSequence || disposed || route.name !== listingName) return
     if (!favoritesOnly && selectedSort.value !== 'favorites_first') return
-
-    if (favoritesOnly) void loadFilterConfig()
 
     if (favoritesOnly && !mutation.isFavorite) {
       const removed = removeFavoriteFromResults(mutation.recipeId)
@@ -536,7 +534,7 @@ watch(
 
 onMounted(() => {
   window.addEventListener('scroll', trackScroll, { passive: true })
-  filtersReady = loadFilterConfig()
+  loadFilterConfig()
   void loadRecipes()
 })
 onBeforeRouteLeave(() => {
@@ -796,7 +794,7 @@ onBeforeUnmount(() => {
             v-if="filterConfigError"
             type="button"
             class="recipes-page__reset"
-            @click="loadFilterConfig"
+            @click="loadFilterConfig(true)"
           >
             Încearcă din nou
           </button>

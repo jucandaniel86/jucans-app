@@ -4,6 +4,7 @@ import AppInput from '@/components/ui/AppInput.vue'
 import ProgressNoteConfirmDialog from './ProgressNoteConfirmDialog.vue'
 import ProgressNoteFieldValues from './ProgressNoteFieldValues.vue'
 import { useProgressNoteConfiguration } from '@/composables/useProgressNoteConfiguration'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import ProjectTaskPicker from '@/components/projects/ProjectTaskPicker.vue'
 import { ApiError } from '@/services/api'
 import { projectProgressApi } from '@/services/projectProgressApi'
@@ -46,7 +47,8 @@ const emit = defineEmits<{
 const auth = useAuthStore()
 const notifications = useNotificationStore()
 const initial = props.note
-const configuration = useProgressNoteConfiguration(props.project.id, initial)
+const liveConfig = useProjectConfigurationStore()
+const configuration = useProgressNoteConfiguration(props.project.id, initial, () => emit('accessChanged'))
 const {
   typeId,
   types: noteTypes,
@@ -272,8 +274,8 @@ function clearObservation(): void {
   form.content = ''
   formElement.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
 }
-async function initializeConfiguration(): Promise<void> {
-  await configuration.loadTypes()
+async function initializeConfiguration(retry = false): Promise<void> {
+  await configuration.loadTypes(retry ? 'retry' : 'load')
   if (disposed || initial) return
   if (
     configuration.ready.value &&
@@ -282,7 +284,7 @@ async function initializeConfiguration(): Promise<void> {
   )
     void applyInitialTemplate()
 }
-async function beginAssignment(): Promise<void> {
+async function beginAssignment(retry = false): Promise<void> {
   if (!initial || initial.note_type_id || frozen.value || uncertainAssignment.value) return
   // Invalidate any earlier preview; assignment never applies a type template.
   previewRequest++
@@ -292,7 +294,7 @@ async function beginAssignment(): Promise<void> {
   previewError.value = ''
   autoTemplatePending = false
   assigningType.value = true
-  await configuration.loadTypes()
+  await configuration.loadTypes(retry ? 'retry' : 'load')
 }
 async function cancelAssignment(): Promise<void> {
   if (frozen.value || uncertainAssignment.value) return
@@ -374,7 +376,7 @@ function changeType(event: Event): void {
 }
 async function reloadFields(): Promise<void> {
   if (initial?.note_type_id) {
-    if (!frozen.value && !fieldsLoading.value) await configuration.loadTypes()
+    if (!frozen.value && !fieldsLoading.value) await configuration.loadTypes('refresh')
     return
   }
   if (
@@ -394,7 +396,7 @@ async function reloadFields(): Promise<void> {
     }))
   )
     return
-  if (!disposed && !frozen.value) await configuration.selectType(typeId.value)
+  if (!disposed && !frozen.value) await configuration.selectType(typeId.value, 'refresh')
 }
 onMounted(() => {
   if (!initial || initial.note_type_id) void initializeConfiguration()
@@ -419,6 +421,8 @@ async function save(): Promise<void> {
   let attemptedAssignment = false
   let attemptedCreate = false
   let submittedValues: NoteFieldEntry[] = []
+  const session = auth.sessionRevision
+  const user = auth.user?.id
   try {
     if (!form.content.trim()) errors.value.content = ['Completează conținutul notei.']
     if (!/^\d{4}-\d{2}-\d{2}$/.test(form.noted_at))
@@ -473,13 +477,20 @@ async function save(): Promise<void> {
     }
     attemptedAssignment = Boolean(initial && assigningType.value && !state.noteSaved)
     attemptedCreate = !initial && !state.noteSaved
-    await saveNoteAndScores(props.project.id, initial?.id, payload, intents, state)
+    await saveNoteAndScores(props.project.id, initial?.id, payload, intents, state, (note) => {
+      if (auth.sessionRevision === session && auth.user?.id === user)
+        liveConfig.noteValuesSaved(props.project.id, note.values ?? [])
+    })
     completed.value = true
     emit('saved', state.note!)
   } catch (failure) {
     if (failure instanceof ApiError) {
       errors.value = failure.errors
       configuration.mapErrors(failure.errors, submittedValues)
+      if (
+        failure.status === 409 && !state.noteSaved && typeId.value !== null &&
+        auth.sessionRevision === session && auth.user?.id === user
+      ) liveConfig.noteConfigurationChanged(props.project.id, typeId.value)
     }
     const message =
       failure instanceof ApiError
@@ -560,7 +571,7 @@ defineExpose({ save, dirty, busy, saveLabel, saveDisabled, closeMessage })
             v-if="!savedNote?.note_type_id && !state.noteSaved"
             type="button"
             class="note-editor-text-action"
-            @click="beginAssignment"
+            @click="beginAssignment()"
           >
             Atribuie tip de notă
           </button>
@@ -598,7 +609,7 @@ defineExpose({ save, dirty, busy, saveLabel, saveDisabled, closeMessage })
             <button
               type="button"
               class="note-editor-text-action"
-              @click="assigningType ? beginAssignment() : initializeConfiguration()"
+              @click="assigningType ? beginAssignment(true) : initializeConfiguration(true)"
             >
               Reîncearcă tipurile</button
             ><button

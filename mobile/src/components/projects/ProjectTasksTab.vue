@@ -5,6 +5,7 @@ import AppInput from '@/components/ui/AppInput.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import PlusIcon from '@/components/icons/plusIcon.vue'
 import TrashIcon from '@/components/icons/trashIcon.vue'
+import ProjectImportDialog from '@/components/projects/ProjectImportDialog.vue'
 import ProjectTaskCard from '@/components/projects/ProjectTaskCard.vue'
 import ProjectTaskForm from '@/components/projects/ProjectTaskForm.vue'
 import ProjectTaskCalendar from '@/components/projects/ProjectTaskCalendar.vue'
@@ -43,6 +44,8 @@ const status = ref('active')
 const priority = ref('')
 const trash = ref(false)
 const creating = ref(false)
+const importActions = ref<HTMLDetailsElement | null>(null)
+const importDialog = ref<InstanceType<typeof ProjectImportDialog> | null>(null)
 const mode = ref<'calendar' | 'list'>('calendar')
 const calendar = ref<InstanceType<typeof ProjectTaskCalendar> | null>(null)
 const busyCount = ref(0)
@@ -153,6 +156,15 @@ function changed(): void {
   cancelLoads()
   reload()
   emit('changed')
+}
+function closeImportActions(): void {
+  if (!importActions.value?.open) return
+  importActions.value.open = false
+  importActions.value.querySelector('summary')?.focus()
+}
+function openImport(): void {
+  closeImportActions()
+  importDialog.value?.open()
 }
 function closeCreate(): void {
   creating.value = false
@@ -359,6 +371,19 @@ onBeforeUnmount(() => {
           @click="creating = !creating"
           ><PlusIcon aria-hidden="true"
         /></AppButton>
+        <details
+          v-if="project.status === 'active' && !trash"
+          ref="importActions"
+          class="projects-actions"
+          @keydown.esc.prevent.stop="closeImportActions"
+        >
+          <summary aria-label="Acțiuni taskuri" title="Acțiuni taskuri">⋯</summary>
+          <div class="projects-actions__menu">
+            <button type="button" :disabled="locked" @click="openImport">
+              Importă din ChatGPT
+            </button>
+          </div>
+        </details>
         <button
           class="task-quick"
           type="button"
@@ -372,6 +397,14 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </Teleport>
+    <ProjectImportDialog
+      v-if="project.status === 'active'"
+      :key="project.id"
+      ref="importDialog"
+      :destination="project"
+      @tasks-imported="changed"
+      @busy="busy"
+    />
     <p v-if="trash" class="projects-notice">
       Trash · numai taskurile pe care le poți administra. Restaurarea nu reactivează automat un task
       arhivat.

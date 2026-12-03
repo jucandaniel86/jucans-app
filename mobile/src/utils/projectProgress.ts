@@ -46,6 +46,7 @@ export async function saveNoteAndScores(
   payload: NotePayload,
   scores: ScoreIntent[],
   state: NoteSaveState,
+  noteSaved?: (note: ProgressNote) => void,
 ): Promise<ProgressNote> {
   if (!state.noteSaved) {
     state.note = (
@@ -54,6 +55,7 @@ export async function saveNoteAndScores(
         : await projectProgressApi.createNote(project, payload)
     ).data
     state.noteSaved = true
+    noteSaved?.(state.note)
   }
   for (const intent of scores) {
     if (state.finished.has(intent.task_id)) continue

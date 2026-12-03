@@ -63,6 +63,21 @@ export interface TaskSchedule extends TaskSchedulePayload {
   effective_from: string
   effective_until: string | null
 }
+export interface TaskImportPreviewItem {
+  title: string
+  execution_type: ProjectExecutionType
+  scheduled_date?: string | null
+  scheduled_time?: string | null
+  due_date?: string | null
+  due_time?: string | null
+  schedule?: Partial<TaskSchedulePayload> & Pick<TaskSchedulePayload, 'recurrence_type'>
+}
+
+export interface TaskImportPreview {
+  project_name: string
+  destination: { id: number; name: string }
+  tasks: TaskImportPreviewItem[]
+}
 export interface TaskCompletionEvent {
   previous_status: TaskOccurrence['status']
   new_status: TaskOccurrence['status']

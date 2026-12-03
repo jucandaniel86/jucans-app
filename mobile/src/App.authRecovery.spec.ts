@@ -13,6 +13,11 @@ beforeEach(() => {
   localStorage.clear()
   localStorage.setItem('jucans.auth-token', 'saved-token')
   fetchMock = vi.fn<typeof fetch>()
+  fetchMock.mockImplementation(async (url) => {
+    const path = new URL(String(url)).pathname
+    if (path === '/api/config/food') return new Response(JSON.stringify({ units: {} }))
+    return new Response(JSON.stringify({ data: [] }))
+  })
   vi.stubGlobal('fetch', fetchMock)
   vi.spyOn(console, 'debug').mockImplementation(() => {})
 })

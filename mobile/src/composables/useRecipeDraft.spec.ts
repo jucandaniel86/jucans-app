@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it } from 'vitest'
 
 import { useRecipeDraft } from '@/composables/useRecipeDraft'
 import type { IngredientReviewDraft } from '@/types/food'
 
 describe('useRecipeDraft', () => {
+  beforeEach(() => setActivePinia(createPinia()))
   it('keeps a candidate resolved as new when a stale field update arrives', () => {
     const draft = useRecipeDraft()
     const pending: IngredientReviewDraft = {

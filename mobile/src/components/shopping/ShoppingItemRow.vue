@@ -72,11 +72,16 @@ async function changeChecked(event: Event): Promise<void> {
   if (props.readonly) return
   const input = event.target as HTMLInputElement
   const hadFocus = document.activeElement === input
+  const detailPanel = input.closest<HTMLElement>('[data-shopping-detail-items]')
   await shopping.setChecked(props.item.id, input.checked)
   await nextTick()
   if (hadFocus && document.activeElement === document.body) {
     // The checkbox has moved between groups; restoring focus must not follow it with scroll.
-    document.getElementById(`shopping-item-${props.item.id}`)?.focus({ preventScroll: true })
+    const id = `shopping-item-${props.item.id}`
+    const target = detailPanel
+      ? detailPanel.querySelector<HTMLElement>(`#${id}`) ?? detailPanel
+      : document.getElementById(id)
+    target?.focus({ preventScroll: true })
   }
 }
 

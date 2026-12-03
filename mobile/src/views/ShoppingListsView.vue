@@ -4,13 +4,15 @@ let rememberedTab: IndexTab = 'active'
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, nextTick, ref, useId, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import AppButton from '@/components/ui/AppButton.vue'
 import ShoppingExpenseForm from '@/components/shopping/ShoppingExpenseForm.vue'
 import { ApiError } from '@/services/api'
 import ShoppingListVisibilityBadge from '@/components/shopping/ShoppingListVisibilityBadge.vue'
 import { useActiveShoppingListStore } from '@/stores/activeShoppingList'
+import { useAuthStore } from '@/stores/auth'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { shoppingApi } from '@/services/shoppingApi'
 import { useNotificationStore } from '@/stores/notifications'
 import { actionErrorMessage } from '@/utils/actionError'
@@ -18,21 +20,75 @@ import type { ShoppingListSummary } from '@/types/shopping'
 import type { PaginationMeta } from '@/types/food'
 import { shoppingListName, shoppingListSummary } from '@/utils/shoppingPresentation'
 
+const props = defineProps<{ showHistory?: boolean }>()
+const tab = ref<IndexTab>(props.showHistory ? 'history' : rememberedTab)
+const panelId = useId()
 const lists = ref<ShoppingListSummary[]>([])
 const pagination = ref<PaginationMeta | null>(null)
-const loading = ref(true)
+const historyLoading = ref(true)
 const loadingMore = ref(false)
-const error = ref('')
+const historyError = ref('')
 const shopping = useActiveShoppingListStore()
+const auth = useAuthStore()
+const projectConfiguration = useProjectConfigurationStore()
 const notifications = useNotificationStore()
-const router = useRouter()
-const selecting = ref<number | null>(null)
-const tab = ref<IndexTab>(rememberedTab)
-const panelId = useId()
 const expenseDialog = ref<HTMLDialogElement | null>(null)
 const expenseForm = ref<InstanceType<typeof ShoppingExpenseForm> | null>(null)
 const expenseList = ref<ShoppingListSummary | null>(null)
 const expenseSaving = ref(false)
+
+const history = computed(() => lists.value.filter((list) => list.status === 'closed'))
+const visibleLists = computed(() => (tab.value === 'active' ? shopping.openLists : history.value))
+const loading = computed(() =>
+  tab.value === 'active' ? !shopping.loaded && shopping.loading : historyLoading.value,
+)
+const error = computed(() => (tab.value === 'active' ? shopping.error : historyError.value))
+
+function listName(list: ShoppingListSummary): string {
+  const name = shoppingListName(list)
+  return list.status === 'open' && !list.name ? `${name} #${list.id}` : name
+}
+
+function changeTab(value: IndexTab): void {
+  rememberedTab = value
+  tab.value = value
+}
+
+async function keydown(event: KeyboardEvent): Promise<void> {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const next =
+    event.key === 'Home'
+      ? 'active'
+      : event.key === 'End' || tab.value === 'active'
+        ? 'history'
+        : 'active'
+  changeTab(next)
+  await nextTick()
+  document.getElementById(`${panelId}-${next}`)?.focus()
+}
+
+function loadOpen(force = false): Promise<void> {
+  return shopping.load(force, { includeUnits: false })
+}
+
+async function select(id: number): Promise<void> {
+  try {
+    await shopping.selectList(id)
+  } catch (failure) {
+    notifications.error(actionErrorMessage(failure, 'Nu am putut selecta lista. Încearcă din nou.'))
+  }
+}
+
+async function create(): Promise<void> {
+  try {
+    await shopping.createOwn()
+    notifications.success('Lista a fost creată.')
+  } catch (failure) {
+    notifications.error(actionErrorMessage(failure, 'Nu am putut crea lista. Încearcă din nou.'))
+  }
+}
+
 async function openExpense(list: ShoppingListSummary): Promise<void> {
   if (
     expenseSaving.value ||
@@ -55,6 +111,8 @@ async function registerExpense(): Promise<void> {
   const input = expenseForm.value?.input()
   if (!input) return
   const target = expenseList.value
+  const session = auth.sessionRevision
+  const user = auth.user?.id
   expenseSaving.value = true
   try {
     const result = await shoppingApi.registerExpense(target.id, { ...input, close_list: false })
@@ -65,6 +123,8 @@ async function registerExpense(): Promise<void> {
       !result.data.note_id
     )
       throw new ApiError('Înregistrarea costului nu a putut fi confirmată.', 0)
+    if (session !== auth.sessionRevision || user !== auth.user?.id) return
+    if (!result.data.note_deleted) projectConfiguration.expenseSaved(input.project_id)
     // Update only this user's row; no list reload, reopening or current-list selection.
     target.has_expense = true
     target.can_register_expense = false
@@ -74,75 +134,61 @@ async function registerExpense(): Promise<void> {
     expenseDialog.value?.close()
     expenseList.value = null
   } catch (failure) {
-    expenseForm.value?.showError(failure)
+    if (session === auth.sessionRevision && user === auth.user?.id)
+      expenseForm.value?.showError(failure)
   } finally {
-    expenseSaving.value = false
+    if (session === auth.sessionRevision && user === auth.user?.id) expenseSaving.value = false
   }
 }
-const history = computed(() => lists.value.filter((list) => list.status === 'closed'))
-const historyCount = computed(() =>
-  pagination.value?.total !== undefined
-    ? Math.max(history.value.length, pagination.value.total - shopping.openLists.length)
-    : history.value.length,
-)
-const visibleLists = computed(() => (tab.value === 'active' ? shopping.openLists : history.value))
-watch(tab, (value) => {
-  rememberedTab = value
-})
-
-async function keydown(event: KeyboardEvent): Promise<void> {
-  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-  event.preventDefault()
-  tab.value =
-    event.key === 'Home'
-      ? 'active'
-      : event.key === 'End'
-        ? 'history'
-        : tab.value === 'active'
-          ? 'history'
-          : 'active'
-  await nextTick()
-  document.getElementById(`${panelId}-${tab.value}`)?.focus()
-}
-
-async function load(page = 1): Promise<void> {
+let request = 0
+async function loadHistory(page = 1): Promise<void> {
   if (loadingMore.value) return
-  if (page === 1) loading.value = true
+  if (page === 1) historyLoading.value = true
   else loadingMore.value = true
-  error.value = ''
+  historyError.value = ''
+  const revision = ++request
   try {
-    const response = await shoppingApi.list(page)
-    if (page === 1) await shopping.load(true)
+    const response = await shoppingApi.list(page, true)
+    if (revision !== request) return
     lists.value = page === 1 ? response.data : [...lists.value, ...response.data]
     pagination.value = response.meta
   } catch {
-    error.value = 'Nu am putut încărca listele de cumpărături. Încearcă din nou.'
+    if (revision !== request) return
+    historyError.value = 'Nu am putut încărca listele de cumpărături. Încearcă din nou.'
   } finally {
-    loading.value = false
+    if (revision === request) {
+      historyLoading.value = false
+      loadingMore.value = false
+    }
+  }
+}
+function retry(): void {
+  if (tab.value === 'active') void loadOpen(true)
+  else void loadHistory(pagination.value ? pagination.value.current_page + 1 : 1)
+}
+
+watch(
+  () => props.showHistory,
+  (showHistory) => {
+    tab.value = showHistory ? 'history' : rememberedTab
+  },
+)
+watch(tab, (value) => {
+  if (value === 'active' && !shopping.error) void loadOpen()
+})
+watch(
+  [() => auth.sessionRevision, () => auth.user?.id],
+  () => {
+    lists.value = []
+    pagination.value = null
     loadingMore.value = false
-  }
-}
-async function select(id: number): Promise<void> {
-  selecting.value = id
-  try {
-    await shopping.selectList(id)
-  } catch (failure) {
-    notifications.error(actionErrorMessage(failure, 'Nu am putut selecta lista. Încearcă din nou.'))
-  } finally {
-    selecting.value = null
-  }
-}
-async function create(): Promise<void> {
-  try {
-    await shopping.createOwn()
-    notifications.success('Lista a fost creată.')
-    if (shopping.list)
-      await router.push({ name: 'shopping-list-detail', params: { id: shopping.list.id } })
-  } catch (failure) {
-    notifications.error(actionErrorMessage(failure, 'Nu am putut crea lista. Încearcă din nou.'))
-  }
-}
-onMounted(() => load())
+    expenseSaving.value = false
+    closeExpense()
+    if (tab.value === 'active') void loadOpen()
+    void loadHistory()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -163,23 +209,27 @@ onMounted(() => load())
         :aria-selected="tab === option"
         :aria-controls="panelId"
         :tabindex="tab === option ? 0 : -1"
-        @click="tab = option"
+        @click="changeTab(option)"
       >
         <span>{{ option === 'active' ? '🛒 Active' : '🕘 Istoric' }}</span>
-        <span>({{ option === 'active' ? shopping.openLists.length : historyCount }})</span>
+        <span
+          >({{
+            option === 'active' ? shopping.openLists.length : (pagination?.total ?? history.length)
+          }})</span
+        >
       </button>
     </div>
     <AppButton
-      v-if="tab === 'active' && !loading && !shopping.openLists.some((list) => list.is_creator)"
+      v-if="tab === 'active' && !loading"
       variant="secondary"
       :loading="shopping.creating"
-      :disabled="shopping.busy || shopping.loading"
+      :disabled="shopping.busy || shopping.loading || Boolean(shopping.error)"
       @click="create"
-      >Creează lista mea</AppButton
+      >Creează o listă nouă</AppButton
     >
-    <p v-if="loading" role="status">Se încarcă listele…</p>
-    <template v-else>
-      <div :id="panelId" role="tabpanel" :aria-labelledby="`${panelId}-${tab}`" tabindex="0">
+    <div :id="panelId" role="tabpanel" :aria-labelledby="`${panelId}-${tab}`" tabindex="0">
+      <p v-if="loading" role="status">Se încarcă listele…</p>
+      <template v-else>
         <div v-if="!visibleLists.length && !error" class="shopping-lists__empty">
           <h2>{{ tab === 'active' ? 'Nu ai liste deschise.' : 'Nu există liste în istoric.' }}</h2>
         </div>
@@ -196,7 +246,7 @@ onMounted(() => load())
             class="shopping-lists__link"
             :to="{ name: 'shopping-list-detail', params: { id: list.id } }"
           >
-            <strong>{{ shoppingListName(list) }}</strong
+            <strong>{{ listName(list) }}</strong
             ><ShoppingListVisibilityBadge :list="list" show-creator /><small>{{
               shoppingListSummary(list)
             }}</small
@@ -213,11 +263,11 @@ onMounted(() => load())
             v-else-if="list.status === 'open'"
             type="button"
             class="shopping-lists__select"
-            :disabled="shopping.busy || shopping.loading || selecting !== null"
-            :aria-label="`Folosește lista: ${shoppingListName(list)} · ${list.creator?.name ?? ''}`"
+            :disabled="shopping.busy || shopping.loading"
+            :aria-label="`Folosește lista: ${listName(list)}`"
             @click="select(list.id)"
           >
-            {{ selecting === list.id ? 'Se selectează…' : 'Folosește lista' }}
+            Folosește lista
           </button>
           <span v-else-if="list.has_expense" class="shopping-lists__expense-recorded"
             >✓ Cost înregistrat</span
@@ -233,22 +283,23 @@ onMounted(() => load())
           </button>
           <span v-else class="shopping-lists__chevron" aria-hidden="true">›</span>
         </div>
+        <AppButton
+          v-if="
+            tab === 'history' &&
+            !error &&
+            pagination &&
+            pagination.current_page < pagination.last_page
+          "
+          variant="secondary"
+          :loading="loadingMore"
+          @click="loadHistory(pagination!.current_page + 1)"
+          >Mai multe liste</AppButton
+        >
+      </template>
+      <div v-if="!loading && error" role="alert">
+        <p>{{ error }}</p>
+        <AppButton variant="secondary" @click="retry">Încearcă din nou</AppButton>
       </div>
-      <AppButton
-        v-if="tab === 'history' && pagination && pagination.current_page < pagination.last_page"
-        variant="secondary"
-        :loading="loadingMore"
-        @click="load(pagination!.current_page + 1)"
-        >Mai multe liste</AppButton
-      >
-    </template>
-    <div v-if="error" role="alert">
-      <p>{{ error }}</p>
-      <AppButton
-        variant="secondary"
-        @click="load(lists.length ? (pagination?.current_page ?? 0) + 1 : 1)"
-        >Încearcă din nou</AppButton
-      >
     </div>
     <dialog
       ref="expenseDialog"
@@ -385,9 +436,6 @@ onMounted(() => load())
   border-bottom: 1px solid var(--color-border);
   text-decoration: none;
 }
-.shopping-lists__row--current strong {
-  color: var(--color-primary-strong);
-}
 .shopping-lists__row div {
   min-width: 0;
   display: grid;
@@ -396,6 +444,9 @@ onMounted(() => load())
 .shopping-lists__row strong {
   font-size: 1rem;
   overflow-wrap: anywhere;
+}
+.shopping-lists__row--current strong {
+  color: var(--color-primary-strong);
 }
 .shopping-lists__row small {
   font-size: 0.82rem;

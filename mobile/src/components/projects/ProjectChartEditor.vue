@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { computed, reactive, ref, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppInput from '@/components/ui/AppInput.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
-import { projectChartDefinitionsApi } from '@/services/projectChartDefinitionsApi'
 import { ApiError } from '@/services/api'
 import { projectError } from '@/utils/projectPresentation'
 import type { ProjectCustomField } from '@/types/projectNoteConfiguration'
@@ -14,6 +14,7 @@ import type {
   PieAggregation,
 } from '@/types/projectChartDefinitions'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{
   projectId: number
   fields: ProjectCustomField[]
@@ -120,8 +121,8 @@ async function save(): Promise<void> {
       y_max: form.type === 'line' ? decimalInput(form.y_max) : null,
     }
     if (props.chart)
-      await projectChartDefinitionsApi.update(props.projectId, props.chart.id, payload)
-    else await projectChartDefinitionsApi.create(props.projectId, payload)
+      await config.updateChart(props.projectId, props.chart.id, payload)
+    else await config.createChart(props.projectId, payload)
     emit('saved')
   } catch (failure) {
     if (failure instanceof ApiError) errors.value = failure.errors

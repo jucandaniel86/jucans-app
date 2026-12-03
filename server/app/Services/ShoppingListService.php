@@ -104,9 +104,24 @@ class ShoppingListService
             $list = ShoppingList::query()->whereKey($list->id)->lockForUpdate()->firstOrFail();
             Gate::forUser($user)->authorize('close', $list);
             $list->update(['status' => 'closed', 'closed_at' => now()]);
+            $this->countRecipeOrders($list);
 
             return $this->loadSummaryCounts($list, $user);
         });
+    }
+
+    private function countRecipeOrders(ShoppingList $list): void
+    {
+        // Use a current read even when the enclosing expense transaction has a snapshot.
+        $recipeIds = DB::table('shopping_list_recipes')
+            ->where('shopping_list_id', $list->id)
+            ->orderBy('recipe_id')
+            ->lockForUpdate()
+            ->pluck('recipe_id');
+
+        foreach ($recipeIds as $recipeId) {
+            DB::table('recipes')->where('id', $recipeId)->increment('orders');
+        }
     }
 
     public function editableList(User $user, ?ShoppingList $target = null): ShoppingList

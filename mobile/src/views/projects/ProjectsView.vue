@@ -1,79 +1,171 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import AppButton from '@/components/ui/AppButton.vue'
-import PlusIcon from '@/components/icons/plusIcon.vue'
-import ProjectCard from '@/components/projects/ProjectCard.vue'
+import ProjectCategoryGroups from '@/components/projects/ProjectCategoryGroups.vue'
+import { useAuthStore } from '@/stores/auth'
+import { useDailyTasksStore } from '@/stores/dailyTasks'
+import { useProjectFavoritesStore } from '@/stores/projectFavorites'
+import ProjectImportDialog from '@/components/projects/ProjectImportDialog.vue'
 import { projectsApi } from '@/services/projectsApi'
 import type { Project } from '@/types/projects'
 import { projectError } from '@/utils/projectPresentation'
 
 function section() {
-  return { items: [] as Project[], loading: false, loaded: false, error: '', page: 0, lastPage: 1 }
+  return {
+    items: [] as Project[],
+    loading: false,
+    loaded: false,
+    error: '',
+    page: 0,
+    lastPage: 1,
+    revision: 0,
+  }
 }
 const active = reactive(section())
 const inactive = reactive(section())
-function groups(items: Project[]) {
-  const categories = new Map<
-    number,
-    { id: number; name: string; order: number; projects: Project[] }
-  >()
-  for (const project of items) {
-    if (!categories.has(project.category_id))
-      categories.set(project.category_id, {
-        id: project.category_id,
-        name: project.category.name,
-        order: project.category.sort_order,
-        projects: [],
-      })
-    categories.get(project.category_id)!.projects.push(project)
-  }
-  return [...categories.values()]
-    .sort((a, b) => a.order - b.order || a.id - b.id)
-    .map((group) => ({
-      ...group,
-      projects: group.projects.sort(
-        (a, b) => b.last_activity_at.localeCompare(a.last_activity_at) || b.id - a.id,
-      ),
-    }))
+const actions = ref<HTMLDetailsElement | null>(null)
+const history = ref<HTMLDetailsElement | null>(null)
+const importDialog = ref<InstanceType<typeof ProjectImportDialog> | null>(null)
+const importedProjects = reactive(new Map<number, Project>())
+const favorites = useProjectFavoritesStore()
+const auth = useAuthStore()
+const dailyTasks = useDailyTasksStore()
+const activeCategories = ref<InstanceType<typeof ProjectCategoryGroups>>()
+const inactiveCategories = ref<InstanceType<typeof ProjectCategoryGroups>>()
+const search = ref('')
+const appliedSearch = ref('')
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+function closeActions(restoreFocus = false): void {
+  if (!actions.value) return
+  actions.value.open = false
+  if (restoreFocus) actions.value.querySelector('summary')?.focus()
 }
-const activeGroups = computed(() => groups(active.items))
+
+function openImport(): void {
+  closeActions(true)
+  importDialog.value?.open()
+}
+
+async function showImported(project: Project): Promise<void> {
+  void dailyTasks.refresh()
+  search.value = ''
+  if (appliedSearch.value) applySearch('')
+  importedProjects.set(project.id, project)
+  if (project.status !== 'active' && history.value) history.value.open = true
+  const groups = project.status === 'active' ? activeCategories : inactiveCategories
+  groups.value?.expand(project)
+  await nextTick()
+  const card = document.getElementById(`listed-project-${project.id}`)
+  card?.scrollIntoView?.({ block: 'nearest' })
+  card?.focus({ preventScroll: true })
+}
+
+function listedItems(status: 'active' | 'inactive'): Project[] {
+  const state = status === 'active' ? active : inactive
+  const items = new Map(state.items.map((project) => [project.id, project]))
+  for (const project of importedProjects.values()) {
+    if (
+      (project.status === 'active') === (status === 'active') &&
+      project.name.toLocaleLowerCase().includes(appliedSearch.value.toLocaleLowerCase())
+    )
+      items.set(project.id, project)
+    else items.delete(project.id)
+  }
+  return [...items.values()]
+}
+const activeItems = computed(() => listedItems('active'))
+const inactiveItems = computed(() => listedItems('inactive'))
 async function load(status: 'active' | 'inactive', more = false): Promise<void> {
   const state = status === 'active' ? active : inactive
   if (state.loading) return
+  const revision = ++state.revision
+  const query = appliedSearch.value
   state.loading = true
   state.error = ''
   try {
-    const response = await projectsApi.list(status, more ? state.page + 1 : 1)
+    const page = more ? state.page + 1 : 1
+    const response = await (query
+      ? projectsApi.list(status, page, 30, false, query)
+      : projectsApi.list(status, page))
+    if (state.revision !== revision) return
     const items = more ? [...state.items, ...response.data] : response.data
     state.items = [...new Map(items.map((project) => [project.id, project])).values()]
     state.page = response.meta.current_page
     state.lastPage = response.meta.last_page
     state.loaded = true
   } catch (failure) {
-    state.error = projectError(failure)
+    if (state.revision === revision) state.error = projectError(failure)
   } finally {
-    state.loading = false
+    if (state.revision === revision) state.loading = false
   }
 }
 function toggleHistory(event: Event): void {
   if ((event.target as HTMLDetailsElement).open && !inactive.loaded) void load('inactive')
 }
-onMounted(() => load('active'))
+function resetListings(): void {
+  for (const state of [active, inactive]) {
+    Object.assign(state, section(), { revision: state.revision + 1 })
+  }
+  if (auth.user) {
+    void load('active')
+    if (history.value?.open) void load('inactive')
+  }
+}
+function applySearch(query: string): void {
+  if (query === appliedSearch.value) return
+  appliedSearch.value = query
+  resetListings()
+}
+watch(search, (value) => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => applySearch(value.trim()), 300)
+})
+onMounted(() => {
+  void favorites.load().catch(() => {})
+  void load('active')
+})
+watch([() => auth.sessionRevision, () => auth.user?.id], () => {
+  clearTimeout(searchTimer)
+  importedProjects.clear()
+  search.value = ''
+  appliedSearch.value = ''
+  if (history.value) history.value.open = false
+  resetListings()
+})
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer)
+  active.revision++
+  inactive.revision++
+})
 </script>
 
 <template>
-  <section class="projects-page">
+  <section class="projects-page projects-list">
     <header class="projects-header">
       <div>
-        <p class="projects-eyebrow">Un pas mai aproape</p>
         <h1>Projects</h1>
       </div>
-      <RouterLink class="projects-add" :to="{ name: 'project-create' }"
-        ><PlusIcon aria-hidden="true" /> Proiect nou</RouterLink
+      <details
+        ref="actions"
+        class="projects-actions"
+        @keydown.esc.prevent.stop="closeActions(true)"
       >
+        <summary aria-label="Acțiuni proiecte" title="Acțiuni proiecte">⋯</summary>
+        <div class="projects-actions__menu">
+          <RouterLink :to="{ name: 'project-create' }" @click="closeActions()"
+            >Proiect nou</RouterLink
+          >
+          <button type="button" @click="openImport">Importă din ChatGPT</button>
+        </div>
+      </details>
     </header>
-    <p class="projects-muted">Obiectivele tale, într-un singur loc.</p>
+    <ProjectImportDialog ref="importDialog" @imported="showImported" />
+    <label class="projects-list__search">
+      <span>Caută proiecte</span>
+      <input v-model="search" type="search" maxlength="255" placeholder="Caută după nume" />
+    </label>
     <p v-if="active.loading && !active.loaded" role="status">Se încarcă proiectele…</p>
     <div v-if="active.error" class="projects-error" role="alert">
       <p>{{ active.error }}</p>
@@ -81,7 +173,7 @@ onMounted(() => load('active'))
         >Încearcă din nou</AppButton
       >
     </div>
-    <div v-if="active.loaded && !active.items.length" class="projects-empty">
+    <div v-if="active.loaded && !activeItems.length && !appliedSearch" class="projects-empty">
       <span aria-hidden="true">🌱</span>
       <h2>Cu ce vrei să începi?</h2>
       <p>Adaugă primul proiect și fă loc lucrurilor care contează pentru tine.</p>
@@ -89,14 +181,10 @@ onMounted(() => load('active'))
         >Creează un proiect</RouterLink
       >
     </div>
-    <section v-for="group in activeGroups" :key="group.id" class="projects-category">
-      <h2>
-        {{ group.name }} <span>{{ group.projects.length }}</span>
-      </h2>
-      <div class="projects-stack">
-        <ProjectCard v-for="project in group.projects" :key="project.id" :project="project" />
-      </div>
-    </section>
+    <p v-if="active.loaded && !activeItems.length && appliedSearch" class="projects-muted">
+      Niciun proiect activ nu corespunde căutării.
+    </p>
+    <ProjectCategoryGroups ref="activeCategories" :projects="activeItems" />
     <AppButton
       v-if="active.loaded && active.page < active.lastPage"
       variant="secondary"
@@ -105,7 +193,7 @@ onMounted(() => load('active'))
       @click="load('active', true)"
       >Mai multe proiecte</AppButton
     >
-    <details class="projects-history" @toggle="toggleHistory">
+    <details ref="history" class="projects-history" @toggle="toggleHistory">
       <summary>Finalizate și arhivate</summary>
       <p v-if="inactive.loading && !inactive.loaded" role="status">Se încarcă istoricul…</p>
       <div v-if="inactive.error" class="projects-error" role="alert">
@@ -114,12 +202,10 @@ onMounted(() => load('active'))
           >Încearcă din nou</AppButton
         >
       </div>
-      <p v-if="inactive.loaded && !inactive.items.length" class="projects-muted">
+      <p v-if="inactive.loaded && !inactiveItems.length" class="projects-muted">
         Nu ai proiecte finalizate sau arhivate.
       </p>
-      <div class="projects-stack">
-        <ProjectCard v-for="project in inactive.items" :key="project.id" :project="project" />
-      </div>
+      <ProjectCategoryGroups ref="inactiveCategories" :projects="inactiveItems" />
       <AppButton
         v-if="inactive.loaded && inactive.page < inactive.lastPage"
         variant="secondary"
@@ -133,3 +219,33 @@ onMounted(() => load('active'))
 </template>
 
 <style src="./projects.css"></style>
+
+<style scoped>
+.projects-page.projects-list {
+  gap: var(--space-2);
+}
+.projects-list__search {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+.projects-list__search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+.projects-list .projects-history {
+  margin-top: var(--space-2);
+}
+.projects-list .projects-history[open] > :not(summary) {
+  margin-top: var(--space-2);
+}
+</style>

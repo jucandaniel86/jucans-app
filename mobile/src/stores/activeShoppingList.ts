@@ -1,12 +1,12 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { foodApi } from '@/services/foodApi'
+import { useFoodUnitsStore } from '@/stores/foodUnits'
 import { shoppingApi } from '@/services/shoppingApi'
 import { ApiError } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { useNotificationStore } from '@/stores/notifications'
 import { actionErrorMessage } from '@/utils/actionError'
-import type { FoodUnit } from '@/types/food'
 import type {
   ActiveShoppingList,
   ManualShoppingItemInput,
@@ -19,11 +19,13 @@ import { shoppingListSummary } from '@/utils/shoppingPresentation'
 // Existing consumers retain this store ID; its context is now an explicit current list.
 export const useActiveShoppingListStore = defineStore('active-shopping-list', () => {
   const auth = useAuthStore()
+  const projectConfiguration = useProjectConfigurationStore()
   const notifications = useNotificationStore()
   const list = ref<ActiveShoppingList | null>(null)
   const openLists = ref<ShoppingListSummary[]>([])
   const selectedId = ref<number | null>(null)
-  const units = ref<Record<string, FoodUnit>>({})
+  const foodUnits = useFoodUnitsStore()
+  const units = computed(() => foodUnits.data)
   const loading = ref(true)
   const loaded = ref(false)
   const error = ref('')
@@ -95,7 +97,6 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
     list.value = null
     selectedId.value = null
     openLists.value = []
-    units.value = {}
     loaded.value = false
     hydrated = false
     error.value = ''
@@ -143,31 +144,30 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
     persist()
   }
   async function loadUnits(): Promise<void> {
-    if (Object.keys(units.value).length) return
-    const session = sessionRevision
-    const config = await foodApi.getConfig()
-    if (session === sessionRevision) units.value = config.units
+    if (list.value?.items.length) await foodUnits.load().catch(() => undefined)
   }
-  function load(force = false): Promise<void> {
-    if (pending) return pending
-    if (loaded.value && !force) return Promise.resolve()
-    hydrate()
+  function load(force = false, { includeUnits = true } = {}): Promise<void> {
     const current = revision
+    if (pending) {
+      return includeUnits
+        ? pending.then(() => {
+            if (current === revision) return loadUnits()
+          })
+        : pending
+    }
+    if (loaded.value && !force) return includeUnits ? loadUnits() : Promise.resolve()
+    hydrate()
     loading.value = true
     error.value = ''
     pending = (async () => {
+      let collectionLoaded = false
       try {
         const response = await shoppingApi.getOpen()
         if (current !== revision) return
         openLists.value = response.data.filter((candidate) => candidate.status === 'open')
-        let id = selectedId.value ?? list.value?.id ?? null
-        if (!openLists.value.some((candidate) => candidate.id === id)) {
-          // Shared/public lists never become the working context implicitly.
-          id =
-            openLists.value.length === 1 && openLists.value[0]?.is_creator
-              ? openLists.value[0].id
-              : null
-        }
+        collectionLoaded = true
+        const selected = selectedId.value ?? list.value?.id
+        const id = openLists.value.some((candidate) => candidate.id === selected) ? selected! : null
         selectedId.value = id
         persist()
         if (id === null) list.value = null
@@ -181,7 +181,7 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
             persist()
           } else {
             accept(detail.data)
-            if (detail.data.items.length) await loadUnits()
+            if (includeUnits) await loadUnits()
             if (current !== revision) return
           }
         }
@@ -192,7 +192,12 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
           const lostId = selectedId.value
           openLists.value = openLists.value.filter((candidate) => candidate.id !== lostId)
           selectedId.value = null
+          list.value = null
           persist()
+          if (collectionLoaded) {
+            loaded.value = true
+            return
+          }
         }
         list.value = null
         error.value = 'Nu am putut încărca lista de cumpărături. Încearcă din nou.'
@@ -206,11 +211,14 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
     return pending
   }
   async function selectList(id: number): Promise<void> {
+    const session = sessionRevision
+    if (pending) await pending
+    if (session !== sessionRevision) throw new Error('Lista de cumpărături s-a schimbat.')
     if (busy.value) throw new Error('Lista este ocupată. Încearcă din nou.')
+    if (list.value?.id === id) return
     hydrate()
     invalidateRequests()
     const current = revision
-    const session = sessionRevision
     loading.value = true
     error.value = ''
     try {
@@ -220,24 +228,39 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
       if (response.data.status !== 'open')
         throw new Error('O listă închisă nu poate deveni lista curentă.')
       accept(response.data)
-      if (response.data.items.length) await loadUnits()
-      loaded.value = true
+      await loadUnits()
+      if (current === revision) loaded.value = true
+    } catch (failure) {
+      if (current === revision) forgetUnavailable(id, failure)
+      throw failure
     } finally {
       if (current === revision) loading.value = false
     }
   }
   async function createOwn(): Promise<void> {
-    if (busy.value) throw new Error('Lista este ocupată. Încearcă din nou.')
     const session = sessionRevision
+    if (pending) await pending
+    if (session !== sessionRevision) throw new Error('Lista de cumpărături s-a schimbat.')
+    if (busy.value) throw new Error('Lista este ocupată. Încearcă din nou.')
     creating.value = true
     try {
       const response = await shoppingApi.createOwn()
       if (session !== sessionRevision) throw new Error('Shopping list changed')
-      creating.value = false
-      await selectList(response.data.id)
+      invalidateRequests()
+      updateSummary(response.data)
+      if (selectedId.value === null && !list.value) {
+        creating.value = false
+        if (Array.isArray(response.data.items)) accept(response.data)
+        else await selectList(response.data.id)
+      }
     } finally {
       if (session === sessionRevision) creating.value = false
     }
+  }
+  function forgetUnavailable(id: number, failure: unknown): void {
+    if (!(failure instanceof ApiError) || ![403, 404].includes(failure.status)) return
+    openLists.value = openLists.value.filter((candidate) => candidate.id !== id)
+    if (selectedId.value === id || list.value?.id === id) clearSelection()
   }
   async function mutationFailed(failure: unknown, id: number): Promise<void> {
     if (
@@ -355,17 +378,14 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
     }
   }
   async function addRecipe(recipeId: number) {
+    const session = sessionRevision
     if (busy.value) throw new Error('Shopping list is busy')
     if (!loaded.value && !list.value) await load()
+    if (session !== sessionRevision) throw new Error('Shopping list changed')
     if (error.value) throw new Error(error.value)
-    if (!list.value) {
-      if (openLists.value.length) throw new Error('Alege lista curentă din Liste de cumpărături.')
-      await createOwn()
-    }
     if (!list.value || list.value.status !== 'open' || busy.value)
-      throw new Error('Shopping list is unavailable')
+      throw new Error('Alege lista curentă.')
     const listId = list.value.id
-    const session = sessionRevision
     addingRecipe.value = true
     invalidateRequests()
     try {
@@ -435,10 +455,14 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
       if (session === sessionRevision) addingItem.value = false
     }
   }
-  async function closeCurrent(expense?: Omit<ShoppingExpenseInput, 'close_list'>): Promise<void> {
-    if (!list.value || !list.value.is_creator || busy.value) return
-    const listId = list.value.id
+  async function closeList(
+    target: ShoppingListSummary,
+    expense?: Omit<ShoppingExpenseInput, 'close_list'>,
+  ): Promise<void> {
+    if (target.status !== 'open' || !target.is_creator || busy.value) return
+    const listId = target.id
     const session = sessionRevision
+    const authRevision = auth.sessionRevision
     closing.value = true
     try {
       if (expense) {
@@ -456,17 +480,25 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
             'Costul există, dar nota este ștearsă. Restaurează nota din proiect.',
             409,
           )
+        if (session === sessionRevision && authRevision === auth.sessionRevision)
+          projectConfiguration.expenseSaved(expense.project_id)
       } else await shoppingApi.closeList(listId)
       if (session !== sessionRevision) return
+      invalidateRequests()
       openLists.value = openLists.value.filter((candidate) => candidate.id !== listId)
-      clearSelection()
-      loaded.value = true
+      if (selectedId.value === listId || list.value?.id === listId) clearSelection()
     } catch (failure) {
-      if (!expense && session === sessionRevision) await mutationFailed(failure, listId)
+      if (!expense && session === sessionRevision) {
+        if (list.value?.id === listId) await mutationFailed(failure, listId)
+        else forgetUnavailable(listId, failure)
+      }
       throw failure
     } finally {
       if (session === sessionRevision) closing.value = false
     }
+  }
+  async function closeCurrent(expense?: Omit<ShoppingExpenseInput, 'close_list'>): Promise<void> {
+    if (list.value) await closeList(list.value, expense)
   }
   async function leaveList(target: ShoppingListSummary): Promise<void> {
     const userId = auth.user?.id
@@ -481,11 +513,14 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
       invalidateRequests()
       openLists.value = openLists.value.filter((candidate) => candidate.id !== target.id)
       if (selectedId.value === target.id || list.value?.id === target.id) clearSelection()
+    } catch (failure) {
+      if (session === sessionRevision) forgetUnavailable(target.id, failure)
+      throw failure
     } finally {
       if (session === sessionRevision) leaving.value = false
     }
   }
-  watch(() => auth.user?.id, reset, { flush: 'sync' })
+  watch([() => auth.sessionRevision, () => auth.user?.id], reset, { flush: 'sync' })
   return {
     list,
     openLists,
@@ -509,6 +544,8 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
     summary,
     remainingSummary,
     load,
+    waitForLoad: () => pending ?? Promise.resolve(),
+    loadUnits,
     reset,
     selectList,
     createOwn,
@@ -520,6 +557,8 @@ export const useActiveShoppingListStore = defineStore('active-shopping-list', ()
     removeRecipe,
     addManualItem,
     closeCurrent,
+    closeList,
+    forgetUnavailable,
     leaveList,
   }
 })

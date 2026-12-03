@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import ProjectFormView from './ProjectFormView.vue'
 import ProjectDetailView from './ProjectDetailView.vue'
 import { projectsApi } from '@/services/projectsApi'
 import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { ApiError } from '@/services/api'
 import type { Project } from '@/types/projects'
+import type { ProjectNoteTypeField } from '@/types/projectNoteConfiguration'
 
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
 vi.mock('@/stores/notifications', () => ({
@@ -30,6 +33,7 @@ vi.mock('@/services/projectNoteConfigurationApi', () => ({
     noteTypes: vi.fn(),
     createNoteType: vi.fn(),
     noteTypeFields: vi.fn(),
+    createAndAttachField: vi.fn(),
   },
 }))
 const project: Project = {
@@ -61,7 +65,7 @@ async function page(url = '/projects/12/edit') {
   const host = mount(RouterView, {
     attachTo: document.body,
     global: {
-      plugins: [router],
+      plugins: [createPinia(), router],
       stubs: { ProjectTasksTab: true, ProjectProgressTab: true, ProjectChartsTab: true },
     },
   })
@@ -303,7 +307,7 @@ it('keeps the existing Project Detail visualization tab and settings entry uncha
   expect(router.currentRoute.value.query).toEqual({})
 })
 
-it('creates a field inside Settings and refreshes only the library while preserving the Settings URL', async () => {
+it('creates a field inside Settings and synchronizes the library while preserving the Settings URL', async () => {
   const created = {
     id: 7,
     project_id: 12,
@@ -337,7 +341,7 @@ it('creates a field inside Settings and refreshes only the library while preserv
   await flushPromises()
   expect(document.querySelector('.field-editor')).toBeNull()
   expect(router.currentRoute.value.query.tab).toBe('settings')
-  expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(2)
+  expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(1)
   expect(projectsApi.get).toHaveBeenCalledTimes(1)
   expect(projectsApi.update).not.toHaveBeenCalled()
   expect(activePanel(view).text()).toContain('Energy')
@@ -393,7 +397,7 @@ it('creates a Note Type above Custom Fields without changing the Settings URL or
     description: null,
     template: created.template,
   })
-  expect(projectNoteConfigurationApi.noteTypes).toHaveBeenCalledTimes(2)
+  expect(projectNoteConfigurationApi.noteTypes).toHaveBeenCalledTimes(1)
   expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(1)
   expect(projectsApi.get).toHaveBeenCalledTimes(1)
   expect(projectsApi.update).not.toHaveBeenCalled()
@@ -404,7 +408,7 @@ it('creates a Note Type above Custom Fields without changing the Settings URL or
   expect(project.note_template).toBe('Legacy {date}')
 })
 
-it('refreshes Custom Fields after a definition is created from a Note Type without resetting either draft', async () => {
+it('keeps both Settings libraries mounted and preserves draft values on configuration updates', async () => {
   const type = {
     id: 7,
     project_id: 12,
@@ -426,16 +430,35 @@ it('refreshes Custom Fields after a definition is created from a Note Type witho
   await flushPromises()
   await view.get('[aria-label="Editează tipul General"]').trigger('click')
   await flushPromises()
-  const editor = view.findComponent({ name: 'ProjectNoteTypeEditor' })
   const typeName = document.querySelector<HTMLInputElement>(
     '.note-type-editor [data-field="name"] input',
   )!
   typeName.value = 'Note Type draft'
   typeName.dispatchEvent(new Event('input', { bubbles: true }))
   await flushPromises()
-  editor.vm.$emit('definitionsChanged')
+  const library = view.get('.custom-fields-library').element
+  const association: ProjectNoteTypeField = {
+    id: 19,
+    note_type_id: 7,
+    field_id: 11,
+    sort_order: 0,
+    required: false,
+    activated_at: '2026-12-01T12:00:00Z',
+    deactivated_at: null,
+    field: {
+      id: 11, project_id: 12, name: 'New observation', key: 'new_observation', type: 'text',
+      description: null, unit: null, min: null, max: null, step: null, aggregation: null,
+      first_value_at: null, created_at: null, updated_at: null, archived_at: null,
+    },
+  }
+  vi.mocked(projectNoteConfigurationApi.createAndAttachField).mockResolvedValue({ data: association })
+  await useProjectConfigurationStore(view.vm.$pinia).createAndAttachField(12, 7, {
+    field: { name: association.field.name, key: association.field.key, type: association.field.type },
+  })
   await flushPromises()
-  expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(2)
+  expect(projectNoteConfigurationApi.fields).toHaveBeenCalledTimes(1)
+  expect(view.get('.custom-fields-library').element.isSameNode(library)).toBe(true)
+  expect(view.get('.custom-fields-library').text()).toContain(association.field.name)
   expect(typeName.value).toBe('Note Type draft')
   expect((name.element as HTMLInputElement).value).toBe('Project draft')
   expect((legacyTemplate.element as HTMLTextAreaElement).value).toBe('Legacy draft')

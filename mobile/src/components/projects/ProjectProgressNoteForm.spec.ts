@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ProjectProgressNoteForm from './ProjectProgressNoteForm.vue'
 import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
@@ -90,6 +91,7 @@ function clickByText(wrapper: ReturnType<typeof editor>, text: string) {
     .trigger('click')
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   vi.stubGlobal(
     'fetch',
@@ -264,6 +266,7 @@ it('updates an existing score only on explicit intent with the original lock_ver
 
 it('keeps validation and reveals invalid evaluation inputs', async () => {
   const wrapper = editor({ project: { ...project, note_template: null } })
+  await flushPromises()
   await wrapper.get('form').trigger('submit')
   expect(wrapper.text()).toContain('Completează conținutul notei.')
   await wrapper.get('textarea').setValue('Observation')

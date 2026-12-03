@@ -3,22 +3,33 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/services/api'
+import { reactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNotificationStore } from '@/stores/notifications'
 
 const mocks = vi.hoisted(() => ({
-  getRecipe: vi.fn(),
+  openRecipe: vi.fn(),
   getConfig: vi.fn(),
   addRecipe: vi.fn(),
+  selectList: vi.fn(),
+  createOwn: vi.fn(),
+  load: vi.fn(),
   back: vi.fn(),
 }))
 vi.mock('@/services/foodApi', () => ({
-  foodApi: { getRecipe: mocks.getRecipe, getConfig: mocks.getConfig },
+  foodApi: { openRecipe: mocks.openRecipe, getConfig: mocks.getConfig },
 }))
 vi.mock('@/services/shoppingApi', () => ({ shoppingApi: { addRecipe: mocks.addRecipe } }))
-vi.mock('@/stores/activeShoppingList', () => ({
-  useActiveShoppingListStore: () => ({ addRecipe: mocks.addRecipe }),
-}))
+const shopping = reactive({
+  list: null as { id: number } | null,
+  openLists: [] as { id: number; name: string; is_creator: boolean }[],
+  addRecipe: mocks.addRecipe,
+  selectList: mocks.selectList,
+  createOwn: mocks.createOwn,
+  load: mocks.load,
+  waitForLoad: () => Promise.resolve(),
+})
+vi.mock('@/stores/activeShoppingList', () => ({ useActiveShoppingListStore: () => shopping }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: '12' } }),
   useRouter: () => ({ back: mocks.back }),
@@ -31,7 +42,15 @@ describe('RecipeDetail shopping action', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
-    mocks.getRecipe.mockResolvedValue({
+    shopping.list = { id: 8 }
+    shopping.openLists = []
+    mocks.selectList.mockImplementation(async (id: number) => {
+      shopping.list = { id }
+    })
+    mocks.createOwn.mockImplementation(async () => {
+      shopping.list = { id: 10 }
+    })
+    mocks.openRecipe.mockResolvedValue({
       data: {
         id: 12,
         name: 'Carbonara',
@@ -52,7 +71,7 @@ describe('RecipeDetail shopping action', () => {
       wrapper,
       button: wrapper
         .findAll('button')
-        .find((button) => button.text().includes('Adaugă la listă'))!,
+        .find((button) => button.attributes('title') === 'Adaugă la lista de cumpărături')!,
     }
   }
 
@@ -61,12 +80,40 @@ describe('RecipeDetail shopping action', () => {
     await button.trigger('click')
     await flushPromises()
     expect(mocks.addRecipe).toHaveBeenCalledWith(12)
-    expect(useNotificationStore().notifications.at(-1)?.message).toBe('Adăugat în lista de cumpărături')
+    expect(useNotificationStore().notifications.at(-1)?.message).toBe(
+      'Adăugat în lista de cumpărături',
+    )
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Carbonara')
-    expect(wrapper.text()).toContain('Alege lista')
+    expect(wrapper.find('dialog[open]').exists()).toBe(false)
     expect(mocks.back).not.toHaveBeenCalled()
   })
+
+  it.each(['select', 'create'])(
+    'waits for an explicit %s action before adding ingredients',
+    async (action) => {
+      shopping.list = null
+      if (action === 'select') shopping.openLists = [{ id: 9, name: 'Weekend', is_creator: true }]
+      const { wrapper, button } = await render()
+      await button.trigger('click')
+      await flushPromises()
+      expect(mocks.addRecipe).not.toHaveBeenCalled()
+      expect(mocks.createOwn).not.toHaveBeenCalled()
+      const dialog = wrapper.get('dialog[open]')
+      await dialog
+        .findAll('button')
+        .find((item) =>
+          item.text().includes(action === 'select' ? 'Folosește' : 'Creează o listă'),
+        )!
+        .trigger('click')
+      await flushPromises()
+      if (action === 'select') expect(mocks.selectList).toHaveBeenCalledExactlyOnceWith(9)
+      else expect(mocks.createOwn).toHaveBeenCalledOnce()
+      expect(mocks.addRecipe).toHaveBeenCalledExactlyOnceWith(12)
+      expect(wrapper.find('dialog[open]').exists()).toBe(false)
+      wrapper.unmount()
+    },
+  )
 
   it('disables duplicate submissions while loading', async () => {
     let resolve!: (value: unknown) => void
@@ -77,6 +124,7 @@ describe('RecipeDetail shopping action', () => {
     )
     const { button } = await render()
     await button.trigger('click')
+    await flushPromises()
     expect(button.attributes('disabled')).toBeDefined()
     expect(button.attributes('aria-busy')).toBe('true')
     await button.trigger('click')
@@ -91,7 +139,10 @@ describe('RecipeDetail shopping action', () => {
     const { wrapper, button } = await render()
     await button.trigger('click')
     await flushPromises()
-    expect(useNotificationStore().notifications.at(-1)).toMatchObject({ type: 'info', message: 'Rețeta este deja în listă' })
+    expect(useNotificationStore().notifications.at(-1)).toMatchObject({
+      type: 'info',
+      message: 'Rețeta este deja în listă',
+    })
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
@@ -120,27 +171,34 @@ describe('RecipeDetail shopping action', () => {
     const { wrapper, button } = await render()
     await button.trigger('click')
     await flushPromises()
-    expect(useNotificationStore().notifications.at(-1)?.message).toContain('Nu ne-am putut conecta la server.')
+    expect(useNotificationStore().notifications.at(-1)?.message).toContain(
+      'Nu ne-am putut conecta la server.',
+    )
     expect(button.attributes('disabled')).toBeUndefined()
   })
 
-  it('places the actual YouTube source before Shopping List actions', async () => {
-    const data = (await mocks.getRecipe()).data
-    mocks.getRecipe.mockResolvedValue({ data: { ...data, url: 'https://youtu.be/recipe' } })
+  it('shows the YouTube source alongside the Shopping List action', async () => {
+    const data = (await mocks.openRecipe()).data
+    mocks.openRecipe.mockResolvedValue({ data: { ...data, url: 'https://youtu.be/recipe' } })
     const { wrapper } = await render()
     const source = wrapper.find('.recipe-detail__source')
     expect(source.text()).toBe('▶ Vezi pe YouTube')
     expect(source.attributes('href')).toBe('https://youtu.be/recipe')
     expect(source.attributes('target')).toBe('_blank')
     expect(source.attributes('rel')).toBe('noopener noreferrer')
-    expect(source.element.nextElementSibling?.className).toBe('recipe-detail__shopping')
+    expect(
+      wrapper
+        .get('.recipe-detail__actions')
+        .find('[title="Adaugă la lista de cumpărături"]')
+        .exists(),
+    ).toBe(true)
     wrapper.unmount()
   })
 
   it('omits missing or unsafe sources and labels other sources compactly', async () => {
-    const data = (await mocks.getRecipe()).data
+    const data = (await mocks.openRecipe()).data
     for (const url of [null, 'javascript:alert(1)', 'https://example.com/recipe']) {
-      mocks.getRecipe.mockResolvedValue({ data: { ...data, url } })
+      mocks.openRecipe.mockResolvedValue({ data: { ...data, url } })
       const { wrapper } = await render()
       const source = wrapper.find('.recipe-detail__source')
       expect(source.exists()).toBe(url === 'https://example.com/recipe')

@@ -33,6 +33,24 @@ class ProjectNoteConfigurationService
         abort_if($field !== null && (int) $field->project_id !== (int) $project->id, 404);
         $field ??= new ProjectCustomField;
         $candidate = array_replace($field->only($field->getFillable()), $input);
+        $data = $this->validateFieldDefinition($candidate, $project, $field);
+        if ($field->exists && $data['type'] !== 'select' && $field->options()->exists()) {
+            $this->invalid('type', 'A field with option history must remain a select field.');
+        }
+        if ($field->first_value_at !== null) {
+            $this->preserveValueDomain($field, $data);
+        }
+        $field->fill($data);
+        if (! $field->exists) {
+            $field->project_id = $project->id;
+        }
+        $field->save();
+
+        return $field->refresh();
+    }
+
+    public function validateFieldDefinition(array $candidate, ?Project $project = null, ?ProjectCustomField $field = null): array
+    {
         // PHP stringifies small JSON floats in exponent notation. Normalize exact
         // six-place decimals before validating, without silently rounding input.
         foreach (['min', 'max', 'step'] as $key) {
@@ -45,16 +63,20 @@ class ProjectNoteConfigurationService
             }
         }
         $numeric = ['nullable', 'numeric', 'regex:/^-?\d{1,12}(\.\d{1,6})?$/'];
+        $keyRules = ['required', 'string', 'max:100', 'regex:/^[a-z][a-z0-9_]*$/'];
+        if ($project !== null) {
+            $keyRules[] = Rule::unique('project_custom_fields')->where('project_id', $project->id)->ignore($field?->id);
+        }
         $data = Validator::make($candidate, [
             'name' => ['required', 'string', 'max:255'],
-            'key' => ['required', 'string', 'max:100', 'regex:/^[a-z][a-z0-9_]*$/', Rule::unique('project_custom_fields')->where('project_id', $project->id)->ignore($field->id)],
+            'key' => $keyRules,
             'description' => ['nullable', 'string', 'max:10000'],
             'type' => ['required', Rule::in(['number', 'select', 'boolean', 'text'])],
             'unit' => ['nullable', 'string', 'max:100'],
             'min' => $numeric, 'max' => $numeric, 'step' => [...$numeric, 'gt:0'],
             'aggregation' => ['nullable', Rule::in(['average', 'sum', 'min', 'max', 'latest'])],
         ])->validate();
-        if ($field->exists && $field->key !== $data['key']) {
+        if ($field?->exists && $field->key !== $data['key']) {
             $this->invalid('key', 'The field key is stable and cannot change.');
         }
         if ($data['type'] !== 'number') {
@@ -69,19 +91,7 @@ class ProjectNoteConfigurationService
                 $this->invalid('max', 'Maximum must be greater than or equal to minimum.');
             }
         }
-        if ($field->exists && $data['type'] !== 'select' && $field->options()->exists()) {
-            $this->invalid('type', 'A field with option history must remain a select field.');
-        }
-        if ($field->first_value_at !== null) {
-            $this->preserveValueDomain($field, $data);
-        }
-        $field->fill($data);
-        if (! $field->exists) {
-            $field->project_id = $project->id;
-        }
-        $field->save();
-
-        return $field->refresh();
+        return $data;
     }
 
     // Without note values in Phase 1, only changes preserving the entire old domain

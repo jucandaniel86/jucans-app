@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { mount, flushPromises } from '@vue/test-utils'
+import { DOMWrapper, mount, flushPromises } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProjectTasksTab from './ProjectTasksTab.vue'
 import ProjectTaskCard from './ProjectTaskCard.vue'
@@ -27,6 +28,8 @@ vi.mock('@/services/projectTasksApi', () => ({
     get: vi.fn(),
     history: vi.fn(),
     execute: vi.fn(),
+    previewImport: vi.fn(),
+    confirmImport: vi.fn(),
   },
 }))
 vi.mock('@/services/projectProgressApi', () => ({
@@ -34,7 +37,9 @@ vi.mock('@/services/projectProgressApi', () => ({
   projectProgressApi: { reviews: vi.fn() },
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
-vi.mock('@/stores/notifications', () => ({ useNotificationStore: () => ({ error: vi.fn() }) }))
+vi.mock('@/stores/notifications', () => ({
+  useNotificationStore: () => ({ error: vi.fn(), success: vi.fn() }),
+}))
 const project: Project = {
   id: 1,
   name: 'P',
@@ -127,6 +132,7 @@ function page(
 }
 let wrapper: ReturnType<typeof mount<typeof ProjectTasksTab>>
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   document.body.innerHTML = '<div id="actions"></div>'
   vi.mocked(projectTasksApi.calendar).mockResolvedValue({
@@ -168,6 +174,91 @@ function reads() {
     projectTasksApi.get,
   ].reduce((sum, method) => sum + vi.mocked(method).mock.calls.length, 0)
 }
+it.each([0, 503])(
+  'imports into the open project, identifies invalid fields and refreshes the list after retrying status %i',
+  async (status) => {
+    await enterList()
+    expect(document.querySelector('[aria-label="Adaugă task"]')).not.toBeNull()
+    const menu = new DOMWrapper(document.querySelector<HTMLDetailsElement>('#actions details')!)
+    menu.element.open = true
+    await menu.get('button').trigger('click')
+    const dialog = new DOMWrapper(
+      document.querySelector<HTMLDialogElement>('dialog.project-import')!,
+    )
+    expect(dialog.element.open).toBe(true)
+    expect(dialog.text()).toContain('Proiect destinație P')
+    const json = dialog.get('textarea')
+    const submit = () => dialog.get('form').trigger('submit')
+    const documentJson = {
+      schema_version: 1,
+      import_type: 'tasks',
+      project_name: 'RC Rivals',
+      tasks: [{ title: 'Setup' }, { title: 'Build' }],
+    }
+    const text = JSON.stringify(documentJson)
+    vi.mocked(projectTasksApi.previewImport)
+      .mockRejectedValueOnce(
+        new ApiError('Invalid', 422, { 'tasks.1.schedule.weekdays': ['Alege zilele.'] }),
+      )
+      .mockResolvedValue({
+        data: {
+          project_name: 'RC Rivals',
+          destination: { id: 1, name: 'P' },
+          tasks: [
+            {
+              title: 'Setup',
+              execution_type: 'one_time',
+              scheduled_date: '2026-11-30',
+              scheduled_time: '16:00',
+            },
+            {
+              title: 'Build',
+              execution_type: 'recurring',
+              schedule: { recurrence_type: 'weekdays', weekdays: [1, 5], scheduled_time: '18:30' },
+            },
+          ],
+        },
+      })
+    await json.setValue(text)
+    await submit()
+    await flushPromises()
+    expect(json.element.value).toBe(text)
+    expect(dialog.text()).toContain('Taskul 2 · schedule.weekdays')
+    await json.setValue(`${text}\n`)
+    await submit()
+    await flushPromises()
+    expect(dialog.text()).toContain('Taskurile vor fi adăugate în „P”')
+    expect(dialog.text()).toContain('O singură dată')
+    expect(dialog.text()).toContain('16:00')
+    expect(dialog.text()).toContain('Luni, Vineri · 18:30')
+    expect(dialog.text()).toContain('Importă 2 taskuri')
+    await dialog.get('.project-import__edit').trigger('click')
+    await json.setValue(text)
+    expect(dialog.find('[aria-label="Previzualizare taskuri"]').exists()).toBe(false)
+    await submit()
+    await flushPromises()
+
+    vi.mocked(projectTasksApi.confirmImport)
+      .mockRejectedValueOnce(new ApiError('Unavailable', status))
+      .mockResolvedValueOnce({ task_ids: [301, 302] })
+    vi.mocked(projectTasksApi.list).mockClear()
+    await submit()
+    await flushPromises()
+    expect(dialog.text()).toContain('Reîncearcă confirmarea')
+    expect(projectTasksApi.list).not.toHaveBeenCalled()
+    await dialog.get('header button').trigger('click')
+    await menu.get('button').trigger('click')
+    await submit()
+    await flushPromises()
+    const [first, second] = vi.mocked(projectTasksApi.confirmImport).mock.calls
+    expect(first?.slice(0, 2)).toEqual([1, documentJson])
+    expect(first?.[2]).toBe(second?.[2])
+    expect(dialog.element.open).toBe(false)
+    expect(projectTasksApi.list).toHaveBeenCalledTimes(3)
+    expect(wrapper.emitted('changed')).toHaveLength(1)
+  },
+)
+
 describe('List View request budget', () => {
   it('loads three task pages with no per-card read amplification', async () => {
     await enterList()

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -13,6 +14,7 @@ import type {
   CreateProjectCustomFieldOptionPayload,
 } from '@/types/projectNoteConfiguration'
 
+vi.mock('@/services/projectsApi', () => ({ projectsApi: { get: vi.fn().mockResolvedValue({}) } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
 vi.mock('@/services/projectNoteConfigurationApi', () => ({
   projectNoteConfigurationApi: {
@@ -129,6 +131,7 @@ async function persistOption(
   return { data: { ...option } }
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   storedOptions = []
   optionId = 100
@@ -593,7 +596,7 @@ it('edits Select metadata and renames options while preserving their IDs', async
   })
   expect(projectNoteConfigurationApi.createOption).not.toHaveBeenCalled()
   expect(storedOptions.map((row) => row.id)).toEqual([17, 18])
-  expect(projectNoteConfigurationApi.options).toHaveBeenCalledTimes(2)
+  expect(projectNoteConfigurationApi.options).toHaveBeenCalledTimes(1)
   expect(editor.emitted('saved')).toHaveLength(1)
 })
 

@@ -3,6 +3,7 @@ import { useNotificationStore } from '@/stores/notifications'
 import { watch, ref, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { dietsApi } from '@/services/dietsApi'
+import { useMealTypesStore } from '@/stores/mealTypes'
 
 import { useDiet } from '@/composables/useDiet'
 //components
@@ -11,7 +12,7 @@ import AppSelect from '@/components/ui/AppSelect.vue'
 import DietGeneralInfo from './partials/DietGeneralInfo.vue'
 import AppTabs from '@/components/app/AppTabs.vue'
 import DietDailyStructure from './partials/DietDailyStructure.view.vue'
-import { DietStatus, type DailyStructureConfig, type Diet } from '@/types/diets.ts'
+import { DietStatus, type Diet } from '@/types/diets.ts'
 import DietSources from './partials/DietSources.view.vue'
 import DietIngredients from './partials/DietIngredients.vue'
 import DietRecipes from './partials/DietRecipes.vue'
@@ -25,7 +26,7 @@ const route = useRoute()
 const router = useRouter()
 const draftDiet = useDiet()
 const activeTab = ref<string>(draftDiet.defaultTab)
-const dailyStructure = ref<DailyStructureConfig[]>([])
+const mealTypes = useMealTypesStore()
 
 const notifications = useNotificationStore()
 const selectedStatus = ref<DietStatus>(draftDiet.diet.status)
@@ -90,8 +91,6 @@ const loadDiet = async () => {
   }
 }
 
-const loadDailyStructure = async () => await dietsApi.getDailyStructureConfig()
-
 const updateGeneralInfo = (diet: Diet) => {
   Object.assign(draftDiet.diet, {
     name: diet.name,
@@ -103,27 +102,26 @@ const updateGeneralInfo = (diet: Diet) => {
   })
 }
 
-watch(
-  () => route.params.id,
-  async () => {
-    loading.value = true
-    loadError.value = null
-    try {
-      const [dietResponse, dailyStructureResponse] = await Promise.all([
-        loadDiet(),
-        loadDailyStructure(),
-      ])
-      draftDiet.hydrateDiet(dietResponse.data)
-      dailyStructure.value = dailyStructureResponse.data
-    } catch (error) {
-      console.error('Error loading diet or daily structure:', error)
-      loadError.value = 'Nu am putut încărca dieta pentru editare.'
-    } finally {
-      loading.value = false
-    }
-  },
-  { immediate: true },
-)
+let loadSequence = 0
+async function load(retry = false): Promise<void> {
+  const request = ++loadSequence
+  loading.value = true
+  loadError.value = null
+  try {
+    const [dietResponse] = await Promise.all([
+      loadDiet(),
+      retry ? mealTypes.retry() : mealTypes.load(),
+    ])
+    if (request === loadSequence) draftDiet.hydrateDiet(dietResponse.data)
+  } catch (error) {
+    if (request !== loadSequence) return
+    console.error('Error loading diet or daily structure:', error)
+    loadError.value = 'Nu am putut încărca dieta pentru editare.'
+  } finally {
+    if (request === loadSequence) loading.value = false
+  }
+}
+watch(() => route.params.id, () => load(), { immediate: true })
 
 watch(
   [loading, () => route.query.tab],
@@ -141,6 +139,9 @@ watch(
   <section v-if="loading" class="diet-form-state" aria-live="polite">Se încarcă dieta...</section>
   <section v-else-if="loadError" class="diet-form-state" role="alert">
     <p>{{ loadError }}</p>
+    <AppButton v-if="mealTypes.status === 'error'" variant="secondary" @click="load(true)">
+      Încearcă din nou
+    </AppButton>
     <AppButton variant="secondary" @click="router.push({ name: 'diets-lists' })">
       Înapoi la diete
     </AppButton>
@@ -182,7 +183,7 @@ watch(
         <div class="app__tabs-content">
           <DietDailyStructure
             v-if="activeTab === 'daily-structure'"
-            :daily-structure-config="dailyStructure"
+            :daily-structure-config="mealTypes.data"
             :daily-structure="draftDiet.diet.daily_structure"
             :diet-id="draftDiet.diet.id"
             @reload-list="draftDiet.diet.daily_structure = $event"

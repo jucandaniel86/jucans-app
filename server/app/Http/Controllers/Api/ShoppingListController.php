@@ -26,8 +26,10 @@ class ShoppingListController extends Controller
         $validated = $request->validate([
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'status' => ['sometimes', 'in:closed'],
         ]);
         $lists = $this->lists->summaryQuery($request->user())
+            ->when(isset($validated['status']), fn ($query) => $query->where('status', 'closed'))
             ->orderByRaw("CASE WHEN status = 'open' THEN 0 ELSE 1 END")
             ->orderByDesc('closed_at')->orderByDesc('id')
             ->paginate($validated['per_page'] ?? 20)->withQueryString();
@@ -42,7 +44,8 @@ class ShoppingListController extends Controller
         return new ShoppingListResource($this->lists->loadSummaryCounts($list, $request->user())->load([
             'items.shoppingCategory',
             'items.sources',
-            'recipes' => fn ($query) => $query->orderBy('recipes.id'),
+            'recipes' => fn ($query) => $query->withExists(Recipe::favoriteStatus($request->user()->id))
+                ->orderBy('recipes.id'),
         ]));
     }
 
@@ -75,12 +78,25 @@ class ShoppingListController extends Controller
         return new ShoppingListResource($this->lists->loadSummaryCounts($shoppingList, $request->user())->load([
             'items.shoppingCategory',
             'items.sources',
-            'recipes' => fn ($query) => $query->orderBy('recipes.id'),
+            'recipes' => fn ($query) => $query->withExists(Recipe::favoriteStatus($request->user()->id))
+                ->orderBy('recipes.id'),
         ]));
     }
 
     public function store(Request $request): JsonResponse
     {
+        $request->validate(['new_list' => ['sometimes', 'boolean']]);
+        if ($request->boolean('new_list')) {
+            $list = $request->user()->createdShoppingLists()->create([
+                'status' => 'open',
+                'visibility' => 'private',
+            ]);
+            $list = $this->lists->loadSummaryCounts($list, $request->user());
+            $list->setRelation('items', $list->newCollection())
+                ->setRelation('recipes', $list->newCollection());
+
+            return (new ShoppingListResource($list))->response()->setStatusCode(201);
+        }
         [$shoppingList, $created] = $this->lists->getOrCreateOwnedOpen($request->user());
 
         return (new ShoppingListResource($this->lists->loadSummaryCounts($shoppingList, $request->user())))
@@ -92,13 +108,21 @@ class ShoppingListController extends Controller
     {
         $result = $service->add($request->user(), $recipe);
 
-        return (new ShoppingListRecipeResource($result))->response()
-            ->setStatusCode($result['already_present'] ? 200 : 201);
+        return $this->shoppingRecipeResponse($result, $request->user()->id);
     }
 
     public function addRecipeToList(Request $request, ShoppingList $shoppingList, Recipe $recipe, ShoppingListRecipeService $service): JsonResponse
     {
         $result = $service->add($request->user(), $recipe, $shoppingList);
+
+        return $this->shoppingRecipeResponse($result, $request->user()->id);
+    }
+
+    private function shoppingRecipeResponse(array $result, int $userId): JsonResponse
+    {
+        $recipes = $result['list']->getRelations()['recipes'] ?? [];
+        $result['recipe']->newCollection([$result['recipe'], ...$recipes])
+            ->loadExists(Recipe::favoriteStatus($userId));
 
         return (new ShoppingListRecipeResource($result))->response()
             ->setStatusCode($result['already_present'] ? 200 : 201);
@@ -147,7 +171,10 @@ class ShoppingListController extends Controller
 
     public function removeRecipe(Request $request, ShoppingList $shoppingList, Recipe $recipe, ShoppingListRecipeService $service): ShoppingListResource
     {
-        return new ShoppingListResource($service->remove($request->user(), $shoppingList, $recipe));
+        $list = $service->remove($request->user(), $shoppingList, $recipe);
+        $list->recipes->loadExists(Recipe::favoriteStatus($request->user()->id));
+
+        return new ShoppingListResource($list);
     }
 
     public function updateItem(UpdateShoppingListItemRequest $request, ShoppingListItem $item): ShoppingListItemResource

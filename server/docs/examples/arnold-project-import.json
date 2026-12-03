@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "import_type": "project",
+  "project_name": "Arnold",
+  "settings": {
+    "general": {
+      "description": "Jurnal al episoadelor de durere și al observațiilor fără durere."
+    },
+    "default_note": {
+      "name": "Observație Arnold",
+      "fields": [
+        {
+          "name": "Ora",
+          "key": "ora",
+          "type": "text",
+          "description": "Ora observației în format HH:mm.",
+          "required": true
+        },
+        {
+          "name": "Repaus sau activitate",
+          "key": "repaus_sau_activitate",
+          "type": "select",
+          "options": [
+            { "label": "Repaus" },
+            { "label": "Activitate" },
+            { "label": "Nu știu" }
+          ]
+        },
+        {
+          "name": "Poziție",
+          "key": "pozitie",
+          "type": "select",
+          "options": [
+            { "label": "Întins pe spate" },
+            { "label": "Întins pe o parte" },
+            { "label": "Întins pe burtă" },
+            { "label": "Așezat" },
+            { "label": "În picioare" },
+            { "label": "Altă poziție" },
+            { "label": "Nu știu" }
+          ]
+        },
+        {
+          "name": "Ultima masă sau gustare",
+          "key": "ultima_masa_sau_gustare",
+          "type": "text"
+        },
+        {
+          "name": "Minute de la masă",
+          "key": "minute_de_la_masa",
+          "type": "number"
+        },
+        {
+          "name": "Simptome la debut",
+          "key": "simptome_la_debut",
+          "type": "text"
+        },
+        {
+          "name": "Intensitate",
+          "key": "intensitate",
+          "type": "number",
+          "min": 0,
+          "max": 10,
+          "step": 1,
+          "description": "0 indică o observație fără durere.",
+          "required": true
+        },
+        {
+          "name": "Durată (minute)",
+          "key": "durata_minute",
+          "type": "number"
+        },
+        {
+          "name": "Ce a ajutat",
+          "key": "ce_a_ajutat",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "tasks": []
+}

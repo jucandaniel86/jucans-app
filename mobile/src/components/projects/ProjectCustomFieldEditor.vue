@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import AppButton from '@/components/ui/AppButton.vue'
@@ -6,7 +7,6 @@ import AppInput from '@/components/ui/AppInput.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import ProgressNoteConfirmDialog from './ProgressNoteConfirmDialog.vue'
 import ProjectSelectOptionsEditor from './ProjectSelectOptionsEditor.vue'
-import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
 import { ApiError } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
 import type { Project } from '@/types/projects'
@@ -18,6 +18,7 @@ import type {
   UpdateProjectCustomFieldPayload,
 } from '@/types/projectNoteConfiguration'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{
   project: Project
   field?: ProjectCustomField
@@ -25,7 +26,7 @@ const props = defineProps<{
     payload: CreateProjectCustomFieldPayload,
   ) => Promise<ResourceItem<ProjectCustomField>>
 }>()
-const emit = defineEmits<{ saved: [field: ProjectCustomField]; changed: []; cancel: [] }>()
+const emit = defineEmits<{ saved: [field: ProjectCustomField]; changed: []; uncertain: []; cancel: [] }>()
 const auth = useAuthStore()
 const initial = props.field
 const id = useId()
@@ -209,10 +210,10 @@ async function save(): Promise<void> {
     const response = savedField.value
       ? { data: savedField.value }
       : initial
-        ? await projectNoteConfigurationApi.updateField(props.project.id, initial.id, patch!)
+        ? await config.updateField(props.project.id, initial.id, patch!)
         : await (
             props.createField ??
-            ((payload) => projectNoteConfigurationApi.createField(props.project.id, payload))
+            ((payload) => config.createField(props.project.id, payload))
           )({
             ...shared,
             key: form.key,
@@ -246,7 +247,7 @@ async function save(): Promise<void> {
       unknownField.value = true
       error.value =
         'Crearea câmpului nu este confirmată. Închide și verifică biblioteca înainte de a crea altul.'
-      emit('changed')
+      emit('uncertain')
     }
   } finally {
     busy.value = false

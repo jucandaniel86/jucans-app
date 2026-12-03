@@ -5,11 +5,13 @@ import { RouterView, useRoute, useRouter } from 'vue-router'
 import AppConfirmation from '@/components/app/AppConfirmation.vue'
 import AppLoading from '@/components/app/AppLoading.vue'
 import AppNotifications from '@/components/app/AppNotifications.vue'
+import { useAppBootstrapStore } from '@/stores/appBootstrap'
 import { useAuthStore } from '@/stores/auth'
 
 const MINIMUM_LOADING_TIME = 750
 
 const authStore = useAuthStore()
+const bootstrap = useAppBootstrapStore()
 const route = useRoute()
 const router = useRouter()
 const isInitialized = ref(false)
@@ -45,6 +47,13 @@ watch(isAuthenticated, async () => {
     await enforceCurrentRoute()
   }
 })
+
+watch(
+  [isInitialized, isAuthenticated, () => authStore.sessionRevision, () => authStore.user?.id],
+  ([initialized, authenticated]) => {
+    if (initialized && authenticated) void bootstrap.initialize()
+  },
+)
 </script>
 
 <template>

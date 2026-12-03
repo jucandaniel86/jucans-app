@@ -22,7 +22,6 @@ import type {
   RandomRecipeResponse,
   ResourceCollection,
   ResourceItem,
-  ShoppingCategory,
 } from '@/types/food'
 
 function recipeFormData(payload: RecipeCreatePayload): FormData {
@@ -132,8 +131,18 @@ export const foodApi = {
     return api.get<ResourceCollection<FoodTag>>('/food-tags')
   },
 
-  createTag(payload: FoodTagPayload): Promise<ResourceItem<FoodTag>> {
-    return api.post<ResourceItem<FoodTag>>('/food-tags', payload)
+  async createTag(payload: FoodTagPayload): Promise<ResourceItem<FoodTag> & { created?: boolean }> {
+    let created: boolean | undefined
+    const response = await api.post<ResourceItem<FoodTag>>('/food-tags', payload, {
+      onSuccessStatus: (status) => {
+        created = status === 201
+      },
+    })
+    return { ...response, created }
+  },
+
+  updateTag(id: number, payload: Partial<FoodTagPayload>): Promise<ResourceItem<FoodTag>> {
+    return api.patch<ResourceItem<FoodTag>>(`/food-tags/${id}`, payload)
   },
 
   resolveIngredients(ingredients: string[]): Promise<IngredientResolverResponse> {
@@ -201,10 +210,6 @@ export const foodApi = {
     return api.post<IngredientMergeResponse>(`/admin/ingredients/${sourceId}/merge`, {
       target_ingredient_id: targetIngredientId,
     })
-  },
-
-  listShoppingCategories(): Promise<ResourceCollection<ShoppingCategory>> {
-    return api.get<ResourceCollection<ShoppingCategory>>('/admin/shopping-categories')
   },
 
   listRecipeIngredientReviews(

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ProjectNoteTypesLibrary from './ProjectNoteTypesLibrary.vue'
 import { projectNoteConfigurationApi as api } from '@/services/projectNoteConfigurationApi'
@@ -7,6 +8,7 @@ import { ApiError } from '@/services/api'
 import type { Project } from '@/types/projects'
 import type { ProjectNoteType } from '@/types/projectNoteConfiguration'
 
+vi.mock('@/services/projectsApi', () => ({ projectsApi: { get: vi.fn().mockResolvedValue({}) } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
 vi.mock('@/services/projectNoteConfigurationApi', () => ({
   projectNoteConfigurationApi: {
@@ -42,6 +44,7 @@ function render(value = project) {
   return wrapper
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   vi.mocked(api.noteTypes).mockResolvedValue({ data: [general, other, archived] })
 })
@@ -120,7 +123,7 @@ it('opens shared create/edit modal and closes the action menu', async () => {
   editor.vm.$emit('saved', general)
   await flushPromises()
   expect(w.findComponent({ name: 'ProjectNoteTypeEditor' }).exists()).toBe(false)
-  expect(api.noteTypes).toHaveBeenCalledTimes(2)
+  expect(api.noteTypes).toHaveBeenCalledTimes(1)
 })
 it('permits archived metadata editing but only offers Restore as a lifecycle action', async () => {
   const w = render()
@@ -169,7 +172,7 @@ it('confirms archive, blocks duplicate submissions and refreshes after success',
   expect(document.querySelector('dialog[open]')?.textContent).toContain('Configurația și istoricul')
   await confirm()
   expect(api.archiveNoteType).toHaveBeenCalledExactlyOnceWith(12, 2)
-  expect(api.noteTypes).toHaveBeenCalledTimes(2)
+  expect(api.noteTypes).toHaveBeenCalledTimes(1)
 })
 it('canceling archive sends no mutation', async () => {
   const w = render()

@@ -226,7 +226,7 @@ async function saveRecipe(): Promise<void> {
 
     <div v-if="draft.optionsError.value" class="page-message page-message--error" role="alert">
       <span>{{ draft.optionsError.value }}</span>
-      <button type="button" @click="draft.loadOptions">Încearcă din nou</button>
+      <button type="button" @click="draft.loadOptions(true)">Încearcă din nou</button>
     </div>
 
     <section class="form-section">

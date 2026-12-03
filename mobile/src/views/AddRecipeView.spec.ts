@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
 
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ getRecipe: vi.fn(), getConfig: vi.fn(), listTags: vi.fn() }))
+import { useAuthStore } from '@/stores/auth'
+
+const mocks = vi.hoisted(() => ({ getRecipe: vi.fn(), getConfig: vi.fn(), listTags: vi.fn(), searchIngredients: vi.fn() }))
 vi.mock('@/services/foodApi', () => ({ foodApi: mocks }))
+vi.mock('@/services/authorsApi', () => ({ authorsApi: { list: async () => ({ data: [] }) } }))
+vi.mock('@/services/dietsApi', () => ({ dietsApi: { getDailyStructureConfig: async () => ({ data: [] }) } }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ name: 'recipe-edit', params: { id: '40' }, query: {} }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -14,6 +19,8 @@ import AddRecipeView from '@/views/AddRecipeView.vue'
 
 describe('recipe save blockers', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
+    useAuthStore().user = { id: 1, username: 'admin', avatar: null, is_admin: true }
     vi.clearAllMocks()
     mocks.getConfig.mockResolvedValue({
       units: {
@@ -24,6 +31,7 @@ describe('recipe save blockers', () => {
       },
     })
     mocks.listTags.mockResolvedValue({ data: [] })
+    mocks.searchIngredients.mockResolvedValue({ data: [] })
     mocks.getRecipe.mockResolvedValue({
       data: {
         id: 40,

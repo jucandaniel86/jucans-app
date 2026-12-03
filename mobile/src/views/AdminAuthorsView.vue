@@ -5,15 +5,13 @@ import AppButton from '@/components/ui/AppButton.vue'
 import AppInput from '@/components/ui/AppInput.vue'
 import AppImageInput from '@/components/ui/AppImageInput.vue'
 import { ApiError } from '@/services/api'
-import { authorsApi } from '@/services/authorsApi'
+import { useRecipeAuthorsStore } from '@/stores/recipeAuthors'
 import { useNotificationStore } from '@/stores/notifications'
 import type { Author } from '@/types/authors'
 
 const notifications = useNotificationStore()
-const authors = ref<Author[]>([])
+const authors = useRecipeAuthorsStore()
 const search = ref('')
-const loading = ref(false)
-const loadError = ref(false)
 const busy = ref(false)
 const open = ref(false)
 const editingId = ref<number | null>(null)
@@ -24,7 +22,7 @@ const icon = ref<File | null>(null)
 const preview = ref<string | null>(null)
 const removeIcon = ref(false)
 let localPreview: string | null = null
-const filteredAuthors = computed(() => authors.value.filter((author) =>
+const filteredAuthors = computed(() => authors.data.filter((author) =>
   author.name.toLocaleLowerCase('ro').includes(search.value.trim().toLocaleLowerCase('ro')),
 ))
 
@@ -34,19 +32,14 @@ function revokePreview(): void {
 }
 onBeforeUnmount(revokePreview)
 
-async function load(): Promise<void> {
-  loading.value = true
-  loadError.value = false
+async function load(retry = false): Promise<void> {
   try {
-    authors.value = (await authorsApi.list()).data
+    await (retry ? authors.retry() : authors.load())
   } catch (error) {
-    loadError.value = true
     notifications.apiError(error)
-  } finally {
-    loading.value = false
   }
 }
-onMounted(load)
+onMounted(() => load())
 
 function edit(author: Author | null): void {
   revokePreview()
@@ -97,11 +90,10 @@ async function save(): Promise<void> {
   if (icon.value) data.append('icon', icon.value)
   if (removeIcon.value) data.append('remove_icon', '1')
   try {
-    await authorsApi.save(editingId.value, data)
+    await authors.save(editingId.value, data)
     open.value = false
     revokePreview()
     notifications.success('Autorul a fost salvat.')
-    await load()
   } catch (error) {
     if (error instanceof ApiError && error.status === 422) {
       errors.value = error.errors
@@ -124,9 +116,8 @@ async function remove(author: Author): Promise<void> {
       confirmText: 'Șterge', cancelText: 'Anulează',
     })
     if (!confirmed) return
-    await authorsApi.remove(author.id)
+    await authors.remove(author.id)
     notifications.success('Autorul a fost șters.')
-    await load()
   } catch (error) {
     notifications.apiError(error)
   } finally {
@@ -142,8 +133,8 @@ async function remove(author: Author): Promise<void> {
       <AppButton :disabled="busy" @click="edit(null)">Adaugă autor</AppButton>
     </header>
     <AppInput v-model="search" label="Caută autor" placeholder="Numele autorului" />
-    <p v-if="loading" role="status">Se încarcă autorii…</p>
-    <AppButton v-else-if="loadError" variant="secondary" @click="load">Încearcă din nou</AppButton>
+    <p v-if="authors.status === 'loading'" role="status">Se încarcă autorii…</p>
+    <AppButton v-else-if="authors.status === 'error'" variant="secondary" @click="load(true)">Încearcă din nou</AppButton>
     <p v-else-if="!filteredAuthors.length">Nu există autori pentru această selecție.</p>
     <div v-else class="admin-authors__list">
       <article v-for="author in filteredAuthors" :key="author.id" class="admin-authors__row">

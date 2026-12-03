@@ -30,7 +30,12 @@ describe('shopping list quick add', () => {
     await wrapper.get('input[name="unit"]').setValue(' buc ')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(add).toHaveBeenCalledWith({ name: 'Dero', quantity: 1.5, unit: 'buc' })
+    expect(add).toHaveBeenCalledWith({
+      name: 'Dero',
+      quantity: 1.5,
+      unit: 'buc',
+      shopping_category_id: null,
+    })
     expect(wrapper.find('form').exists()).toBe(false)
     await wrapper.get('button').trigger('click')
     expect(
@@ -52,7 +57,12 @@ describe('shopping list quick add', () => {
     expect(useNotificationStore().notifications.at(-1)?.message).toContain('Nu am putut adăuga')
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect((wrapper.get('input[name="name"]').element as HTMLInputElement).value).toBe('Șervețele')
-    expect(add).toHaveBeenCalledWith({ name: 'Șervețele', quantity: null, unit: null })
+    expect(add).toHaveBeenCalledWith({
+      name: 'Șervețele',
+      quantity: null,
+      unit: null,
+      shopping_category_id: null,
+    })
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(wrapper.find('form').exists()).toBe(false)

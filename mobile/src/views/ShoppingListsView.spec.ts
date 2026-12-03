@@ -2,15 +2,12 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { useActiveShoppingListStore } from '@/stores/activeShoppingList'
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   getOpen: vi.fn(),
   getList: vi.fn(),
-  push: vi.fn(),
-}))
-vi.mock('vue-router', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('vue-router')>()),
-  useRouter: () => ({ push: mocks.push }),
+  createOwn: vi.fn(),
 }))
 vi.mock('@/services/shoppingApi', () => ({ shoppingApi: mocks }))
 vi.mock('@/services/foodApi', () => ({
@@ -18,16 +15,6 @@ vi.mock('@/services/foodApi', () => ({
 }))
 import ShoppingListsView from '@/views/ShoppingListsView.vue'
 
-const active = {
-  id: 1,
-  name: null,
-  status: 'open',
-  is_creator: true,
-  closed_at: null,
-  items_count: 12,
-  recipes_count: 3,
-  unchecked_items_count: 5,
-}
 const history = {
   id: 2,
   name: null,
@@ -37,91 +24,60 @@ const history = {
   recipes_count: 4,
   unchecked_items_count: 0,
 }
-function render() {
-  return mount(ShoppingListsView, { global: { stubs: { RouterLink: RouterLinkStub } } })
+function render(showHistory = true) {
+  return mount(ShoppingListsView, {
+    props: { showHistory },
+    global: { stubs: { RouterLink: RouterLinkStub } },
+  })
 }
 
-describe('shopping lists index', () => {
+describe('shopping history', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     mocks.list.mockReset().mockResolvedValue({ data: [], meta: { current_page: 1, last_page: 1 } })
-    mocks.getOpen.mockReset().mockResolvedValue({ data: [] })
-    mocks.getList.mockReset().mockResolvedValue({
-      data: {
-        ...active,
-        items: Array.from({ length: 12 }, (_, index) => ({
-          id: index + 1,
-          is_checked: index >= 5,
-        })),
-      },
-    })
+    mocks.getOpen.mockReset()
+    mocks.getList.mockReset()
   })
-  it('renders the empty index without creating a list', async () => {
+
+  it('opens history directly without requesting the open-list collection', async () => {
     const wrapper = render()
     await flushPromises()
-    expect(wrapper.text()).toContain('Nu ai liste deschise.')
-    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
     expect(wrapper.text()).toContain('Nu există liste în istoric.')
-    await wrapper.findAll('[role="tab"]')[0]!.trigger('click')
-    expect(mocks.list).toHaveBeenCalledWith(1)
-  })
-  it('shows active first, friendly historical dates, counts and concrete detail links', async () => {
-    mocks.getOpen.mockResolvedValue({ data: [active] })
-    mocks.list.mockResolvedValue({
-      data: [active, history],
-      meta: { current_page: 1, last_page: 1 },
-    })
-    const wrapper = render()
-    await flushPromises()
-    expect(
-      wrapper.findAll('[role="tab"]').map((button) =>
-        button
-          .findAll('span')
-          .map((span) => span.text())
-          .join(' '),
-      ),
-    ).toEqual(['🛒 Active (1)', '🕘 Istoric (1)'])
-    expect(wrapper.text()).toContain('12 produse · 3 rețete')
-    expect(wrapper.text()).toContain('5 de cumpărat')
-    expect(wrapper.text()).not.toContain('28 septembrie 2026')
-    expect(wrapper.text()).toContain('✓ Curentă')
-    expect(wrapper.find('.shopping-lists__select').exists()).toBe(false)
-    expect(wrapper.findAllComponents(RouterLinkStub).map((link) => link.props('to'))).toEqual([
-      { name: 'shopping-list-detail', params: { id: 1 } },
-    ])
-    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
-    expect(wrapper.text()).toContain('28 septembrie 2026')
-    expect(wrapper.text()).not.toContain('5 de cumpărat')
-    expect(wrapper.findAllComponents(RouterLinkStub).map((link) => link.props('to'))).toEqual([
-      { name: 'shopping-list-detail', params: { id: 2 } },
-    ])
+    expect(mocks.list).toHaveBeenCalledExactlyOnceWith(1, true)
+    expect(mocks.getOpen).not.toHaveBeenCalled()
+    expect(mocks.getList).not.toHaveBeenCalled()
     wrapper.unmount()
-    const reopened = render()
-    await flushPromises()
-    expect(reopened.findAll('[role="tab"]')[1]!.attributes('aria-selected')).toBe('true')
-    await reopened.findAll('[role="tab"]')[0]!.trigger('click')
   })
-  it('loads further history and retains named list titles', async () => {
-    mocks.getOpen.mockResolvedValue({ data: [active] })
+
+  it('preserves closed-list dates, names, and links across history pages', async () => {
     mocks.list
-      .mockResolvedValueOnce({ data: [active], meta: { current_page: 1, last_page: 2 } })
+      .mockResolvedValueOnce({ data: [history], meta: { current_page: 1, last_page: 2 } })
       .mockResolvedValueOnce({
-        data: [{ ...history, name: 'Weekend' }],
+        data: [{ ...history, id: 3, name: 'Weekend' }],
         meta: { current_page: 2, last_page: 2 },
       })
     const wrapper = render()
     await flushPromises()
-    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
+    expect(wrapper.text()).toContain('28 septembrie 2026')
     await wrapper
       .findAll('button')
       .find((button) => button.text() === 'Mai multe liste')!
       .trigger('click')
     await flushPromises()
-    expect(mocks.list).toHaveBeenLastCalledWith(2)
+    expect(mocks.list).toHaveBeenLastCalledWith(2, true)
     expect(wrapper.text()).toContain('Weekend')
-    expect(wrapper.findAll('.shopping-lists__row')).toHaveLength(1)
-    await wrapper.findAll('[role="tab"]')[0]!.trigger('click')
+    expect(
+      wrapper
+        .findAllComponents(RouterLinkStub)
+        .filter((link) => link.classes().includes('shopping-lists__link'))
+        .map((link) => link.props('to')),
+    ).toEqual([
+      { name: 'shopping-list-detail', params: { id: 2 } },
+      { name: 'shopping-list-detail', params: { id: 3 } },
+    ])
+    wrapper.unmount()
   })
+
   it('allows retry after a load failure', async () => {
     mocks.list.mockRejectedValueOnce(new Error('offline'))
     const wrapper = render()
@@ -133,48 +89,51 @@ describe('shopping lists index', () => {
       .trigger('click')
     await flushPromises()
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
   })
-  it('shows owned, shared-with-me and public lists from the accessible-list index', async () => {
-    mocks.getOpen.mockResolvedValue({
-      data: [
-        { ...active, is_creator: true, visibility: 'private', creator: { name: 'alina' } },
-        {
-          ...active,
-          id: 3,
-          is_creator: false,
-          is_shared_with_me: true,
-          visibility: 'shared',
-          creator: { name: 'daniel' },
-        },
-      ],
-    })
-    mocks.list.mockResolvedValue({
-      data: [
-        { ...active, is_creator: true, visibility: 'private', creator: { name: 'alina' } },
-        {
-          ...active,
-          id: 3,
-          is_creator: false,
-          is_shared_with_me: true,
-          visibility: 'shared',
-          creator: { name: 'daniel' },
-        },
-        { ...history, visibility: 'public', is_creator: false, creator: { name: 'daniel' } },
-      ],
-      meta: { current_page: 1, last_page: 1 },
-    })
-    const wrapper = render()
-    await flushPromises()
-    expect(wrapper.text()).toContain('Creată de tine')
-    expect(wrapper.text()).toContain('Partajată cu tine')
-    expect(wrapper.text()).toContain('Creată de daniel')
-    expect(wrapper.text()).not.toContain('Publică')
-    expect(wrapper.findAll('.shopping-lists__row')).toHaveLength(2)
-    expect(wrapper.findAll('.shopping-lists__select')).toHaveLength(2)
-    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
-    expect(wrapper.text()).toContain('Publică')
-    expect(wrapper.findAll('.shopping-lists__row')).toHaveLength(1)
-    expect(wrapper.find('.shopping-lists__select').exists()).toBe(false)
-    await wrapper.findAll('[role="tab"]')[0]!.trigger('click')
-  })
+})
+
+it('allows creation alongside the current list and switches only on explicit selection', async () => {
+  setActivePinia(createPinia())
+  const first = {
+    ...history,
+    id: 1,
+    status: 'open',
+    visibility: 'private',
+    is_creator: true,
+    closed_at: null,
+    items: [],
+  }
+  const second = { ...first, id: 3 }
+  const shopping = useActiveShoppingListStore()
+  mocks.list.mockResolvedValue({ data: [history], meta: { current_page: 1, last_page: 1 } })
+  mocks.getOpen.mockResolvedValue({ data: [first] })
+  mocks.getList.mockResolvedValueOnce({ data: first }).mockResolvedValueOnce({ data: second })
+  mocks.createOwn.mockResolvedValue({ data: second })
+  await shopping.selectList(first.id)
+  const wrapper = render(false)
+  await flushPromises()
+
+  const create = wrapper
+    .findAll('button')
+    .find((button) => button.text() === 'Creează o listă nouă')!
+  expect(create.attributes('disabled')).toBeUndefined()
+  await create.trigger('click')
+  await flushPromises()
+  expect(shopping.selectedId).toBe(first.id)
+  expect(wrapper.findAll('.shopping-lists__row')).toHaveLength(2)
+  expect(wrapper.get('.shopping-lists__row--current strong').text()).toContain('#1')
+
+  await wrapper
+    .get('button[aria-label="Folosește lista: Lista de cumpărături #3"]')
+    .trigger('click')
+  await flushPromises()
+  expect(shopping.selectedId).toBe(second.id)
+  expect(wrapper.get('.shopping-lists__row--current strong').text()).toContain('#3')
+  expect(wrapper.findAll('.shopping-lists__current')).toHaveLength(1)
+
+  await wrapper.get('[role="tablist"]').trigger('keydown', { key: 'End' })
+  expect(wrapper.get('[aria-selected="true"]').text()).toContain('Istoric')
+  expect(wrapper.get('[role="tabpanel"]').text()).toContain('28 septembrie 2026')
+  wrapper.unmount()
 })

@@ -20,8 +20,12 @@ class ListRecipesRequest extends FormRequest
             'tags.*' => ['integer', 'distinct', 'exists:food_tags,id'],
             'author_id' => ['nullable', 'integer', 'exists:authors,id'],
             'daily_structure' => ['nullable', 'integer', 'exists:daily_structures,id'],
-            'sort' => ['nullable', Rule::in(['newest', 'name'])],
+            'sort' => ['nullable', 'string', Rule::in([
+                'orders_desc', 'orders_asc', 'views_desc', 'views_asc',
+                'name_asc', 'name_desc', 'recent', 'favorites_first', 'newest', 'name',
+            ])],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'favorites_only' => ['sometimes', 'boolean'],
             'random' => ['nullable', 'boolean'],
             'exclude' => ['nullable', 'integer', 'exists:recipes,id'],
         ];
@@ -35,10 +39,14 @@ class ListRecipesRequest extends FormRequest
             $tags = array_values(array_filter(explode(',', $tags), fn (string $tag) => $tag !== ''));
         }
 
+        $favoritesOnly = $this->input('favorites_only');
+        if ($favoritesOnly === 'true' || $favoritesOnly === 'false') {
+            $this->merge(['favorites_only' => $favoritesOnly === 'true']);
+        }
+
         $this->merge([
             'search' => trim((string) $this->input('search', '')) ?: null,
             'tags' => $tags,
-            'sort' => $this->input('sort', 'newest'),
             'random' => $this->boolean('random'),
         ]);
     }

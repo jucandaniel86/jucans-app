@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "import_type": "tasks",
+  "project_name": "RC Rivals",
+  "tasks": [
+    {
+      "title": "Development Environment Setup",
+      "description": "Instalare Unity Hub, Unity LTS, module Android/iOS și configurare VS Code, Xcode și Codex.\n\nAcceptance criteria: Unity Editor pornește și toate modulele necesare sunt disponibile.",
+      "execution_type": "one_time",
+      "priority": "high",
+      "review_mode": "single"
+    },
+    {
+      "title": "RC Rivals — Project Initialization",
+      "description": "Crearea proiectului Universal 3D (URP), repository Git, .gitignore, structură inițială de directoare și documentație pentru Codex.\n\nAcceptance criteria: Proiectul pornește fără erori și primul commit este realizat.",
+      "execution_type": "one_time",
+      "priority": "high",
+      "review_mode": "single"
+    },
+    {
+      "title": "Mobile Build Validation",
+      "description": "Crearea unei scene 3D minimale, configurarea unui build Android și iOS și testarea pe dispozitive fizice disponibile.\n\nAcceptance criteria: Aplicația pornește pe Android și iOS și afișează scena 3D.",
+      "execution_type": "one_time",
+      "priority": "high",
+      "review_mode": "single"
+    }
+  ]
+}

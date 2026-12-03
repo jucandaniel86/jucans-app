@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import HomeDailyTasksWidget from './HomeDailyTasksWidget.vue'
 import { projectDailyTasksApi } from '@/services/projectDailyTasksApi'
 import { projectsApi } from '@/services/projectsApi'
+import { useAuthStore } from '@/stores/auth'
+import { useDailyTasksStore } from '@/stores/dailyTasks'
 import type { DailyTasks } from '@/types/projectDailyTasks'
 import type { Project } from '@/types/projects'
 
@@ -15,7 +18,14 @@ vi.mock('@/stores/notifications', () => ({ useNotificationStore: () => ({ succes
 vi.mock('@/services/projectDailyTasksApi', () => ({ projectDailyTasksApi: { list: vi.fn() } }))
 vi.mock('@/services/projectsApi', () => ({ projectsApi: { list: vi.fn() } }))
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 it('limits initial tasks, lazy-loads completed, and reuses note/task forms with today and project context', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  setActivePinia(createPinia())
+  useAuthStore().user = { id: 1, username: 'Daniel', avatar: null, is_admin: false }
   const project: Project = {
     id: 1,
     name: 'Health',
@@ -60,6 +70,7 @@ it('limits initial tasks, lazy-loads completed, and reuses note/task forms with 
         status: 'pending',
         lock_version: 0,
         is_recorded: false,
+        is_scheduled: true,
         scheduled_date: '2026-10-25',
         scheduled_time: null,
       },
@@ -78,7 +89,9 @@ it('limits initial tasks, lazy-loads completed, and reuses note/task forms with 
     },
   })
   await flushPromises()
-  expect(wrapper.text()).toContain('0 din 6 taskuri programate astăzi finalizate')
+  expect(wrapper.get('progress').attributes('aria-label')).toBe(
+    '0 din 6 taskuri programate astăzi finalizate',
+  )
   expect(wrapper.findAllComponents({ name: 'ProjectTaskCard' })).toHaveLength(5)
   expect(projectDailyTasksApi.list).toHaveBeenCalledTimes(1)
   await wrapper
@@ -112,5 +125,16 @@ it('limits initial tasks, lazy-loads completed, and reuses note/task forms with 
   await details.trigger('toggle')
   await flushPromises()
   expect(projectDailyTasksApi.list).toHaveBeenLastCalledWith(1, true)
+  const callsBeforeDone = vi.mocked(projectDailyTasksApi.list).mock.calls.length
+  const row = data.rows[0]!
+  expect(useDailyTasksStore().todayCount).toBe(6)
+  wrapper.findComponent({ name: 'ProjectTaskCard' }).vm.$emit('occurrenceChanged', {
+    task: row.task,
+    data: { ...row.occurrence, status: 'done' },
+    review_context: {},
+  })
+  await flushPromises()
+  expect(useDailyTasksStore().todayCount).toBe(5)
+  expect(projectDailyTasksApi.list).toHaveBeenCalledTimes(callsBeforeDone)
   wrapper.unmount()
 })

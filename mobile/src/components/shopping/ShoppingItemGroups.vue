@@ -9,10 +9,19 @@ const props = defineProps<{
   items: ShoppingItem[]
   units: Record<string, FoodUnit>
   readonly?: boolean
+  filter?: 'shopping' | 'purchased'
 }>()
-const groups = computed(() => groupShoppingItems(props.items.filter((item) => !item.is_checked)))
+const groups = computed(() =>
+  props.filter === 'purchased'
+    ? []
+    : groupShoppingItems(props.items.filter((item) => !item.is_checked)),
+)
 const checkedItems = computed(() =>
-  props.items.filter((item) => item.is_checked).sort((a, b) => a.name.localeCompare(b.name, 'ro')),
+  props.filter === 'shopping'
+    ? []
+    : props.items
+        .filter((item) => item.is_checked)
+        .sort((a, b) => a.name.localeCompare(b.name, 'ro')),
 )
 </script>
 
@@ -38,7 +47,7 @@ const checkedItems = computed(() =>
       </ul>
     </section>
     <section v-if="checkedItems.length" class="shopping-list__group shopping-list__purchased">
-      <h2><span aria-hidden="true">✓</span> Cumpărate</h2>
+      <h2 v-if="!filter"><span aria-hidden="true">✓</span> Cumpărate</h2>
       <ul>
         <ShoppingItemRow
           v-for="item in checkedItems"

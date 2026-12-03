@@ -33,7 +33,7 @@ describe('shoppingApi', () => {
     await shoppingApi.removeRecipe(5, 12)
     expect(mocks.get).toHaveBeenCalledWith('/shopping-lists/open')
     expect(mocks.get).toHaveBeenCalledWith('/shopping-lists/shareable-users')
-    expect(mocks.post).toHaveBeenCalledWith('/shopping-lists')
+    expect(mocks.post).toHaveBeenCalledWith('/shopping-lists', { new_list: true })
     expect(mocks.post).toHaveBeenCalledWith('/shopping-lists/5/recipes/12')
     expect(mocks.post).toHaveBeenCalledWith('/shopping-lists/5/items', {
       name: 'Dero',
@@ -52,6 +52,10 @@ describe('shoppingApi', () => {
     expect(mocks.get).toHaveBeenCalledWith('/shopping-lists/5')
     expect(mocks.post).toHaveBeenCalledWith('/shopping-lists/5/close')
     expect(mocks.delete).toHaveBeenCalledWith('/shopping-lists/5/recipes/12')
+  })
+  it('requests only closed lists when paginating shopping history', async () => {
+    await shoppingApi.list(2, true)
+    expect(mocks.get).toHaveBeenCalledWith('/shopping-lists?page=2&status=closed')
   })
   it('uses the existing sharing contracts with explicit list and account IDs', async () => {
     await shoppingApi.getUsers(5)

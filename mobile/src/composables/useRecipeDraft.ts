@@ -13,19 +13,19 @@ import {
   type IngredientDraftError,
 } from '@/composables/recipeDraft'
 import { ApiError } from '@/services/api'
-import { authorsApi } from '@/services/authorsApi'
-import type { Author } from '@/types/authors'
-import { dietsApi } from '@/services/dietsApi'
-import type { DailyStructureConfig } from '@/types/diets'
 import { foodApi } from '@/services/foodApi'
+import { useAuthStore } from '@/stores/auth'
+import { useFoodTagsStore } from '@/stores/foodTags'
+import { useMealTypesStore } from '@/stores/mealTypes'
+import { useRecipeAuthorsStore } from '@/stores/recipeAuthors'
+import { useRecipeFiltersStore } from '@/stores/recipeFilters'
+import { useFoodUnitsStore } from '@/stores/foodUnits'
 import { useNotificationStore } from '@/stores/notifications'
 import { actionErrorMessage } from '@/utils/actionError'
 import type {
   CreatedRecipe,
   ExistingIngredient,
-  FoodTag,
   FoodTagPayload,
-  FoodUnit,
   IngredientReviewDraft,
   RecipeDetail,
   RecipeDraft,
@@ -41,6 +41,15 @@ function friendlyRequestError(error: unknown, fallback: string): string {
   }
 
   return fallback
+}
+
+function sameIds(previous?: { id: number }[], current?: { id: number }[]): boolean {
+  return (
+    previous !== undefined &&
+    current !== undefined &&
+    previous.length === current.length &&
+    previous.every(({ id }) => current.some((item) => item.id === id))
+  )
 }
 
 export function useRecipeDraft() {
@@ -59,10 +68,16 @@ export function useRecipeDraft() {
   const imageRemovalRequested = ref(false)
   const rawIngredients = ref('')
   const reviewIngredients = ref<IngredientReviewDraft[]>([])
-  const tags = ref<FoodTag[]>([])
-  const authors = ref<Author[]>([])
-  const dailyStructures = ref<DailyStructureConfig[]>([])
-  const units = ref<Record<string, FoodUnit>>({})
+  const auth = useAuthStore()
+  const foodTags = useFoodTagsStore()
+  const recipeFilters = useRecipeFiltersStore()
+  const recipeAuthors = useRecipeAuthorsStore()
+  const mealTypes = useMealTypesStore()
+  const tags = computed(() => foodTags.data)
+  const authors = computed(() => recipeAuthors.data)
+  const dailyStructures = computed(() => mealTypes.data)
+  const foodUnits = useFoodUnitsStore()
+  const units = computed(() => foodUnits.data)
   const loadingOptions = ref(true)
   const processingIngredients = ref(false)
   const creatingTag = ref(false)
@@ -79,6 +94,7 @@ export function useRecipeDraft() {
   const associatingKey = ref<string | null>(null)
   const savedRecipe = ref<CreatedRecipe | null>(null)
   let localImageUrl: string | null = null
+  let originalRecipe: RecipeDetail | undefined
 
   function revokeImagePreview(): void {
     if (localImageUrl) URL.revokeObjectURL(localImageUrl)
@@ -115,6 +131,7 @@ export function useRecipeDraft() {
   }
 
   function hydrateRecipe(existingRecipe: RecipeDetail): void {
+    originalRecipe = existingRecipe
     revokeImagePreview()
     Object.assign(recipe, {
       name: existingRecipe.name,
@@ -157,21 +174,17 @@ export function useRecipeDraft() {
   )
   const hasImage = computed(() => imagePreviewUrl.value !== null)
 
-  async function loadOptions(): Promise<void> {
+  async function loadOptions(retry = false): Promise<void> {
     loadingOptions.value = true
     optionsError.value = ''
 
     try {
-      const [config, tagResponse, structuresResponse, authorsResponse] = await Promise.all([
-        foodApi.getConfig(),
-        foodApi.listTags(),
-        dietsApi.getDailyStructureConfig(),
-        authorsApi.list(),
+      await Promise.all([
+        retry ? foodUnits.retry() : foodUnits.load(),
+        retry ? foodTags.retry() : foodTags.load(),
+        retry ? mealTypes.retry() : mealTypes.load(),
+        retry ? recipeAuthors.retry() : recipeAuthors.load(),
       ])
-      units.value = config.units
-      tags.value = tagResponse.data
-      dailyStructures.value = structuresResponse.data
-      authors.value = authorsResponse.data
     } catch (error) {
       optionsError.value = friendlyRequestError(
         error,
@@ -217,21 +230,11 @@ export function useRecipeDraft() {
     tagError.value = ''
 
     try {
-      const response = await foodApi.createTag({
+      const tag = await foodTags.create({
         name: payload.name.trim(),
         emoji: payload.emoji,
       })
-      const existingIndex = tags.value.findIndex((tag) => tag.id === response.data.id)
-
-      if (existingIndex === -1) {
-        tags.value = [...tags.value, response.data].sort((left, right) =>
-          left.name.localeCompare(right.name, 'ro-RO'),
-        )
-      }
-
-      if (!recipe.tagIds.includes(response.data.id)) {
-        recipe.tagIds.push(response.data.id)
-      }
+      if (!recipe.tagIds.includes(tag.id)) recipe.tagIds.push(tag.id)
 
       return true
     } catch (error) {
@@ -343,16 +346,39 @@ export function useRecipeDraft() {
     }
 
     saving.value = true
+    const session = auth.sessionRevision
+    const userId = auth.user?.id
 
     try {
       const payload = buildRecipePayload(recipe, reviewIngredients.value)
-      const response = recipeId
-        ? await foodApi.updateRecipe(recipeId, payload, {
-            image: imageFile.value,
-            removeImage: imageRemovalRequested.value,
-          })
-        : await foodApi.createRecipe(payload, imageFile.value)
-      savedRecipe.value = response.data
+      // The editor sends the complete tag assignment on update, including removals.
+      const mayChangeTagCounts = recipeId !== null || payload.tags.length > 0
+      const sameSession = () => auth.sessionRevision === session && auth.user?.id === userId
+      if (recipeId) {
+        const { data } = await foodApi.updateRecipe(recipeId, payload, {
+          image: imageFile.value,
+          removeImage: imageRemovalRequested.value,
+        })
+        if (sameSession()) {
+          const previous = originalRecipe?.id === recipeId ? originalRecipe : undefined
+          if (
+            !previous ||
+            previous.author_id !== data.author_id ||
+            !sameIds(previous.tags, data.tags) ||
+            !sameIds(previous.daily_structures, data.daily_structures)
+          ) {
+            recipeFilters.recipeAssignmentsChanged(data.is_favorite)
+          }
+          originalRecipe = data
+        }
+        savedRecipe.value = data
+      } else {
+        const applyCreation = recipeFilters.prepareRecipeCreation()
+        const { data } = await foodApi.createRecipe(payload, imageFile.value)
+        if (sameSession()) applyCreation(payload)
+        savedRecipe.value = data
+      }
+      if (mayChangeTagCounts && sameSession()) foodTags.invalidateRecipeCounts()
       return true
     } catch (error) {
       if (error instanceof ApiError && error.status === 422) {
@@ -383,6 +409,7 @@ export function useRecipeDraft() {
   }
 
   function startAnotherRecipe(): void {
+    originalRecipe = undefined
     Object.assign(recipe, {
       name: '',
       description: '',

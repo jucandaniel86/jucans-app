@@ -8,11 +8,13 @@ import AppButton from '@/components/ui/AppButton.vue'
 import PencilIcon from '@/components/icons/pencilIcon.vue'
 import { foodApi } from '@/services/foodApi'
 import { useAuthStore } from '@/stores/auth'
+import { useFoodUnitsStore } from '@/stores/foodUnits'
 import { useAddRecipeToShoppingList } from '@/composables/useAddRecipeToShoppingList'
 import { useActiveShoppingListStore } from '@/stores/activeShoppingList'
 import ShoppingListAccess from '@/components/shopping/ShoppingListAccess.vue'
+import ShoppingListPicker from '@/components/shopping/ShoppingListPicker.vue'
 import { shoppingListName } from '@/utils/shoppingPresentation'
-import type { FoodUnit, RecipeDetail } from '@/types/food'
+import type { RecipeDetail } from '@/types/food'
 import { recipeIngredientLabel } from '@/utils/recipePresentation'
 
 const authStore = useAuthStore()
@@ -20,7 +22,7 @@ const route = useRoute()
 const shopping = useActiveShoppingListStore()
 const router = useRouter()
 const recipe = ref<RecipeDetail | null>(null)
-const units = ref<Record<string, FoodUnit>>({})
+const foodUnits = useFoodUnitsStore()
 const loading = ref(true)
 const error = ref('')
 let requestSequence = 0
@@ -37,6 +39,23 @@ const source = computed(() => {
   }
 })
 const { adding, addToList } = useAddRecipeToShoppingList(() => recipe.value?.id ?? null)
+const picker = ref<HTMLDialogElement | null>(null)
+const picking = ref(false)
+
+async function requestAdd(): Promise<void> {
+  if (shopping.list) return addToList()
+  const recipeId = recipe.value?.id
+  const session = authStore.sessionRevision
+  await shopping.waitForLoad()
+  if (!recipeId || recipe.value?.id !== recipeId || session !== authStore.sessionRevision) return
+  if (shopping.list) return addToList()
+  picking.value = true
+  picker.value?.showModal()
+}
+function addAfterSelection(): void {
+  picker.value?.close()
+  void addToList()
+}
 
 function back(): void {
   const previous = router.options.history.state.back
@@ -48,6 +67,7 @@ function back(): void {
 }
 
 async function loadRecipe(): Promise<void> {
+  picker.value?.close()
   const sequence = ++requestSequence
   const recipeId = Number(route.params.id)
   recipe.value = null
@@ -62,13 +82,12 @@ async function loadRecipe(): Promise<void> {
   error.value = ''
 
   try {
-    const [recipeResponse, config] = await Promise.all([
+    const [recipeResponse] = await Promise.all([
       foodApi.openRecipe(recipeId),
-      foodApi.getConfig(),
+      foodUnits.load().catch(() => undefined),
     ])
     if (sequence !== requestSequence) return
     recipe.value = recipeResponse.data
-    units.value = config.units
   } catch {
     if (sequence === requestSequence) error.value = 'Nu am putut încărca rețeta.'
   } finally {
@@ -114,7 +133,7 @@ onBeforeUnmount(() => {
             :loading="adding"
             :aria-label="`Adaugă ingredientele rețetei ${recipe.name} la lista de cumpărături`"
             title="Adaugă la lista de cumpărături"
-            @click="addToList"
+            @click="requestAdd"
           >
             <svg
               width="18"
@@ -181,7 +200,7 @@ onBeforeUnmount(() => {
           <h2>Ingrediente</h2>
           <RouterLink
             class="recipe-detail__list-link"
-            :to="{ name: shopping.list ? 'shopping-list' : 'shopping-lists' }"
+            :to="{ name: 'shopping-list' }"
             :title="shopping.list ? shoppingListName(shopping.list) : 'Alege lista de cumpărături'"
             >{{ shopping.list ? shoppingListName(shopping.list) : 'Alege lista' }}</RouterLink
           >
@@ -191,7 +210,7 @@ onBeforeUnmount(() => {
           <li v-for="ingredient in recipe.ingredients" :key="ingredient.id">
             <span aria-hidden="true" />
             <div>
-              <strong>{{ recipeIngredientLabel(ingredient, units) }}</strong>
+              <strong>{{ recipeIngredientLabel(ingredient, foodUnits.data) }}</strong>
               <small v-if="ingredient.value !== null && ingredient.raw_text">{{
                 ingredient.raw_text
               }}</small>
@@ -206,10 +225,40 @@ onBeforeUnmount(() => {
         <p class="recipe-detail__description">{{ recipe.description }}</p>
       </section>
     </template>
+    <dialog
+      ref="picker"
+      class="recipe-detail__picker"
+      aria-label="Alege lista de cumpărături"
+      @close="picking = false"
+    >
+      <h2>Alege lista de cumpărături</h2>
+      <ShoppingListPicker v-if="picking" @selected="addAfterSelection" />
+      <AppButton variant="secondary" @click="picker?.close()">Anulează</AppButton>
+    </dialog>
   </section>
 </template>
 
 <style scoped>
+.recipe-detail__picker {
+  width: min(calc(100% - 32px), 440px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+.recipe-detail__picker::backdrop {
+  background: var(--color-overlay);
+}
+.recipe-detail__picker h2 {
+  margin-top: 0;
+  font-size: 1.1rem;
+}
+.recipe-detail__picker > :deep(.app-button) {
+  margin-top: var(--space-2);
+}
 .recipe-detail__navigation {
   display: grid;
   gap: var(--space-2);

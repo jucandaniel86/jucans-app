@@ -11,7 +11,9 @@ use App\Models\Ingredient;
 use App\Models\Recipe;
 use App\Services\RecipeImageStorage;
 use App\Support\NameNormalizer;
+use DateTimeZone;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Support\Arr;
@@ -24,7 +26,14 @@ class RecipeController extends Controller
     public function index(ListRecipesRequest $request): AnonymousResourceCollection|RecipeResource|JsonResponse
     {
         $filters = $request->validated();
-        $query = Recipe::query()->with(['creator', 'author', 'tags', 'dailyStructures']);
+        $userId = $request->user()->id;
+        $query = Recipe::query()
+            ->with(['creator', 'author', 'tags', 'dailyStructures'])
+            ->withExists(Recipe::favoriteStatus($userId));
+
+        if ($filters['favorites_only'] ?? false) {
+            $query->favoritedBy($userId);
+        }
 
         if (isset($filters['search'])) {
             $search = $filters['search'];
@@ -68,11 +77,17 @@ class RecipeController extends Controller
                 : new RecipeResource($recipe);
         }
 
-        if (($filters['sort'] ?? 'newest') === 'name') {
-            $query->orderBy('name')->orderBy('id');
-        } else {
-            $query->latest()->orderByDesc('id');
-        }
+        match ($filters['sort'] ?? 'orders_desc') {
+            'favorites_first' => $query->orderByDesc('is_favorite')->orderByDesc('orders')->orderBy('name'),
+            'orders_desc' => $query->orderByDesc('orders')->orderBy('name'),
+            'orders_asc' => $query->orderBy('orders')->orderBy('name'),
+            'views_desc' => $query->orderByDesc('views')->orderBy('name'),
+            'views_asc' => $query->orderBy('views')->orderBy('name'),
+            'name_asc', 'name' => $query->orderBy('name'),
+            'name_desc' => $query->orderByDesc('name'),
+            'recent', 'newest' => $query->orderByDesc('created_at')->orderBy('name'),
+        };
+        $query->orderBy('id');
 
         return RecipeResource::collection(
             $query->paginate($filters['per_page'] ?? 20)->withQueryString()
@@ -108,12 +123,63 @@ class RecipeController extends Controller
             throw $exception;
         }
 
-        return new RecipeResource($this->loadRecipe($recipe));
+        return new RecipeResource($this->loadRecipe($recipe, $request->user()->id));
     }
 
-    public function show(Recipe $recipe): RecipeResource
+    public function show(Request $request, Recipe $recipe): RecipeResource
     {
-        return new RecipeResource($this->loadRecipe($recipe));
+        return new RecipeResource($this->loadRecipe($recipe, $request->user()->id));
+    }
+
+    public function open(Request $request, Recipe $recipe): RecipeResource
+    {
+        $timezone = $request->input('timezone');
+        if (! is_string($timezone) || ! in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
+            $timezone = 'UTC';
+        }
+
+        $view = [
+            'recipe_id' => $recipe->id,
+            'user_id' => $request->user()->id,
+            'viewed_on' => now($timezone)->toDateString(),
+        ];
+
+        $recipe = DB::transaction(function () use ($recipe, $view): Recipe {
+            // Serialize daily inserts for this recipe before taking foreign key locks.
+            $recipe = Recipe::query()->whereKey($recipe->id)->lockForUpdate()->firstOrFail();
+            $views = DB::table('recipe_views');
+
+            if (! $views->where($view)->exists()) {
+                $views->insert($view);
+                DB::table('recipes')->where('id', $recipe->id)->increment('views');
+                $recipe->views++;
+            }
+
+            return $recipe;
+        });
+
+        return $this->show($request, $recipe);
+    }
+
+    public function addFavorite(Request $request, Recipe $recipe): Response
+    {
+        DB::table('recipe_favorites')->upsert([
+            'recipe_id' => $recipe->id,
+            'user_id' => $request->user()->id,
+            'created_at' => now(),
+        ], ['recipe_id', 'user_id'], ['recipe_id']);
+
+        return response()->noContent();
+    }
+
+    public function removeFavorite(Request $request, Recipe $recipe): Response
+    {
+        DB::table('recipe_favorites')->where([
+            'recipe_id' => $recipe->id,
+            'user_id' => $request->user()->id,
+        ])->delete();
+
+        return response()->noContent();
     }
 
     public function update(
@@ -164,7 +230,7 @@ class RecipeController extends Controller
             $imageStorage->deleteOwned($oldImagePath);
         }
 
-        return new RecipeResource($this->loadRecipe($recipe));
+        return new RecipeResource($this->loadRecipe($recipe, $request->user()->id));
     }
 
     public function destroy(Recipe $recipe, RecipeImageStorage $imageStorage): Response
@@ -176,9 +242,10 @@ class RecipeController extends Controller
         return response()->noContent();
     }
 
-    private function loadRecipe(Recipe $recipe): Recipe
+    private function loadRecipe(Recipe $recipe, int $userId): Recipe
     {
-        return $recipe->load(['creator', 'author', 'tags', 'dailyStructures', 'recipeIngredients.ingredient']);
+        return $recipe->load(['creator', 'author', 'tags', 'dailyStructures', 'recipeIngredients.ingredient'])
+            ->loadExists(Recipe::favoriteStatus($userId));
     }
 
     /**

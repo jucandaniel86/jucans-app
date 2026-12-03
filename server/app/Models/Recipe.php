@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -59,6 +60,21 @@ class Recipe extends Model
         return $this->belongsToMany(ShoppingList::class, 'shopping_list_recipes')
             ->withPivot(['id', 'added_by'])
             ->withTimestamps();
+    }
+
+    public function favoritedBy(): BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'recipe_favorites');
+    }
+
+    public function scopeFavoritedBy(Builder $query, int $userId): Builder
+    {
+        return $query->whereHas('favoritedBy', fn (Builder $users) => $users->whereKey($userId));
+    }
+
+    public static function favoriteStatus(int $userId): array
+    {
+        return ['favoritedBy as is_favorite' => fn (Builder $query) => $query->whereKey($userId)];
     }
 
     public function shoppingListItemSources(): HasMany

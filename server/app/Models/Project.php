@@ -8,6 +8,7 @@ use App\Enums\ProjectTaskExecutionType;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Project extends Model
@@ -49,6 +50,16 @@ class Project extends Model
     public function collaborators(): HasMany
     {
         return $this->hasMany(ProjectCollaborator::class);
+    }
+
+    public function favoritedBy(): BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'project_favorites');
+    }
+
+    public static function favoriteStatus(int $userId): array
+    {
+        return ['favoritedBy as is_favorite' => fn (Builder $users) => $users->whereKey($userId)];
     }
 
     public function tasks(): HasMany

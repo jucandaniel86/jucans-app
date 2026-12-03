@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import ProgressNoteConfirmDialog from './ProgressNoteConfirmDialog.vue'
@@ -7,7 +8,6 @@ import ProjectCustomFieldEditor from './ProjectCustomFieldEditor.vue'
 import ProjectSelectOptionsEditor from './ProjectSelectOptionsEditor.vue'
 import { useAuthStore } from '@/stores/auth'
 import type { Project } from '@/types/projects'
-import { projectNoteConfigurationApi } from '@/services/projectNoteConfigurationApi'
 import type {
   ProjectCustomField,
   ProjectCustomFieldType,
@@ -15,6 +15,7 @@ import type {
 } from '@/types/projectNoteConfiguration'
 import { projectError } from '@/utils/projectPresentation'
 
+const config = useProjectConfigurationStore()
 const props = defineProps<{ projectId: number; project?: Project }>()
 const auth = useAuthStore()
 const canManage = computed(
@@ -42,11 +43,25 @@ function closeMenu(event: Event): void {
   const menu = (event.currentTarget as HTMLElement).closest('details')
   if (menu) menu.open = false
 }
-function openEditor(field?: ProjectCustomField, event?: Event): void {
+async function openEditor(field?: ProjectCustomField, event?: Event): Promise<void> {
   if (event) closeMenu(event)
   if (!canManage.value || mutating.value) return
-  editingField.value = field
-  creating.value = !field
+  if (!field) {
+    creating.value = true
+    return
+  }
+  const projectId = props.projectId
+  mutating.value = true
+  mutationError.value = ''
+  try {
+    const { data } = await config.fields(projectId, 'retry')
+    if (!disposed && projectId === props.projectId && canManage.value)
+      editingField.value = data.find(({ id }) => id === field.id)
+  } catch (failure) {
+    if (!disposed && projectId === props.projectId) mutationError.value = projectError(failure)
+  } finally {
+    mutating.value = false
+  }
 }
 async function lifecycle(field: ProjectCustomField, event?: Event): Promise<void> {
   if (event) closeMenu(event)
@@ -67,9 +82,8 @@ async function lifecycle(field: ProjectCustomField, event?: Event): Promise<void
     )
       return
     if (!canManage.value || projectId !== props.projectId) return
-    if (field.archived_at) await projectNoteConfigurationApi.restoreField(projectId, field.id)
-    else await projectNoteConfigurationApi.archiveField(projectId, field.id)
-    if (projectId === props.projectId) await load()
+    if (field.archived_at) await config.restoreField(projectId, field.id)
+    else await config.archiveField(projectId, field.id)
   } catch (failure) {
     if (projectId === props.projectId)
       mutationError.value =
@@ -82,10 +96,9 @@ async function lifecycle(field: ProjectCustomField, event?: Event): Promise<void
 }
 function saved(): void {
   closeEditor()
-  void load()
 }
 const headingId = useId()
-const fields = ref<ProjectCustomField[]>([])
+const fields = computed(() => config.knownFields(props.projectId) ?? [])
 const loading = ref(true)
 const error = ref('')
 const types: Record<ProjectCustomFieldType, { label: string; indicator: string }> = {
@@ -103,14 +116,12 @@ const aggregations: Record<ProjectNumericAggregation, string> = {
 }
 let sequence = 0
 let disposed = false
-async function load(): Promise<void> {
+async function load(mode: 'load' | 'retry' | 'refresh' = 'load'): Promise<void> {
   const request = ++sequence
   loading.value = true
   error.value = ''
-  fields.value = []
   try {
-    const response = await projectNoteConfigurationApi.fields(props.projectId)
-    if (!disposed && request === sequence) fields.value = response.data
+    await config.fields(props.projectId, mode)
   } catch (failure) {
     if (!disposed && request === sequence)
       error.value = projectError(
@@ -164,7 +175,7 @@ onBeforeUnmount(() => {
     <p v-if="loading" class="custom-fields-library__state" role="status">Se încarcă câmpurile…</p>
     <div v-else-if="error" class="projects-error" role="alert">
       <p>{{ error }}</p>
-      <AppButton variant="secondary" @click="load">Reîncearcă</AppButton>
+      <AppButton variant="secondary" @click="load('retry')">Reîncearcă</AppButton>
     </div>
     <p v-else-if="!fields.length" class="custom-fields-library__state">
       Proiectul nu are încă câmpuri personalizate.
@@ -253,7 +264,7 @@ onBeforeUnmount(() => {
       :field="editingField"
       @cancel="closeEditor"
       @saved="saved"
-      @changed="load"
+      @uncertain="load('refresh')"
     />
     <ProgressNoteConfirmDialog v-if="canManage" ref="confirmation" class="custom-fields-confirm" />
   </section>

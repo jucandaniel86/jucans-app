@@ -1,6 +1,6 @@
 import type { RecipeSummary, ShoppingCategory, PaginationMeta, FoodTag } from '@/types/food'
 
-export type ShoppingListTab = 'shopping' | 'recipes'
+export type ShoppingListTab = 'shopping' | 'purchased' | 'recipes'
 export type ShoppingListVisibility = 'private' | 'shared' | 'public'
 
 export interface ShoppingListUser {

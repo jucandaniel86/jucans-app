@@ -19,7 +19,6 @@ vi.mock('vue-router', () => ({
   RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' },
 }))
 import ShoppingListView from '@/views/ShoppingListView.vue'
-import FloatingShoppingList from '@/components/shopping/FloatingShoppingList.vue'
 import ShoppingListRecipes from '@/components/shopping/ShoppingListRecipes.vue'
 import ShoppingListTabs from '@/components/shopping/ShoppingListTabs.vue'
 import { useActiveShoppingListStore } from '@/stores/activeShoppingList'
@@ -97,46 +96,24 @@ describe('shopping recipes tabs and shared removal', () => {
     })
   })
 
-  it.each(['full', 'floating'] as const)(
-    'confirms removal from %s and synchronizes every context',
-    async (sourceName) => {
-      const full = mount(ShoppingListView, { global })
-      await flushPromises()
-      const floating = mount(FloatingShoppingList, { props: { expanded: true }, global })
-      const collapsed = mount(FloatingShoppingList, { props: { expanded: false }, global })
-      expect(collapsed.find('[role="tablist"]').exists()).toBe(false)
-      for (const view of [full, floating]) {
-        expect(view.get('[role="tab"]').attributes('aria-selected')).toBe('true')
-        expect(view.find('.shopping-quick-add').exists()).toBe(true)
-        await view.findAll('[role="tab"]')[1]!.trigger('click')
-        expect(view.find('.shopping-quick-add').exists()).toBe(false)
-        expect(view.findAll('.shopping-recipes__row')).toHaveLength(2)
-      }
-      expect(
-        full.findComponent(ShoppingListRecipes).findComponent({ name: 'RouterLink' }).props('to'),
-      ).toEqual({ name: 'recipe-detail', params: { id: 12 } })
-      const source = sourceName === 'full' ? full : floating
-      await source.get('[aria-label="Elimină: Supă"]').trigger('click')
-      expect(mocks.removeRecipe).not.toHaveBeenCalled()
-      expect(source.get('.shopping-recipes__dialog').text()).toContain('Elimini rețeta din listă?')
-      await source.get('.shopping-recipes__dialog form').trigger('submit')
-      await flushPromises()
-      expect(mocks.removeRecipe).toHaveBeenCalledExactlyOnceWith(1, 12)
-      expect(mocks.getOpen).toHaveBeenCalledTimes(1)
-      for (const view of [full, floating]) {
-        expect(view.findAll('.shopping-recipes__row')).toHaveLength(1)
-        expect(view.findAll('[role="tab"]')[1]!.text()).toContain('(1)')
-        await view.findAll('[role="tab"]')[0]!.trigger('click')
-        expect(view.get('#shopping-item-1').element.closest('li')?.textContent).toContain('1 l')
-        expect(view.get('#shopping-item-2').element.closest('li')?.textContent).toContain('Dero')
-        expect(view.find('.shopping-quick-add').exists()).toBe(true)
-      }
-      expect(collapsed.get('.floating-shopping__heading').text()).toContain('1 rețetă')
-      full.unmount()
-      floating.unmount()
-      collapsed.unmount()
-    },
-  )
+  it('removes recipes from the full detail and updates product rows', async () => {
+    await useActiveShoppingListStore().selectList(1)
+    const full = mount(ShoppingListView, { global })
+    await flushPromises()
+    const recipeTab = full.findAll('[role="tab"]').find((tab) => tab.text().includes('Rețete'))!
+    await recipeTab.trigger('click')
+    expect(full.findAll('.shopping-recipes__row')).toHaveLength(2)
+    await full.get('[aria-label="Elimină: Supă"]').trigger('click')
+    expect(mocks.removeRecipe).not.toHaveBeenCalled()
+    await full.get('.shopping-recipes__dialog form').trigger('submit')
+    await flushPromises()
+    expect(mocks.removeRecipe).toHaveBeenCalledExactlyOnceWith(1, 12)
+    expect(recipeTab.text()).toContain('(1)')
+    await full.get('[role="tab"]').trigger('click')
+    expect(full.get('#shopping-item-1').element.closest('li')?.textContent).toContain('1 l')
+    expect(full.get('#shopping-item-2').element.closest('li')?.textContent).toContain('Dero')
+    full.unmount()
+  })
 
   it('supports cancellation, loading, duplicate prevention, error and retry', async () => {
     const store = useActiveShoppingListStore()
@@ -159,53 +136,13 @@ describe('shopping recipes tabs and shared removal', () => {
     expect(view.get('.shopping-recipes__destructive').attributes('disabled')).toBeDefined()
     reject(new Error('offline'))
     await flushPromises()
-    expect(useNotificationStore().notifications.at(-1)?.message).toContain('Nu am putut elimina rețeta')
+    expect(useNotificationStore().notifications.at(-1)?.message).toContain(
+      'Nu am putut elimina rețeta',
+    )
     expect(store.list).toEqual(initial)
     await view.get('form').trigger('submit')
     await flushPromises()
     expect(store.list?.recipes_count).toBe(1)
-    view.unmount()
-  })
-
-  it('keeps an expanded empty sheet visible after the last recipe is removed', async () => {
-    const store = useActiveShoppingListStore()
-    store.list = { ...structuredClone(initial), recipes_count: 1, recipes: [initial.recipes![0]!] }
-    const view = mount(FloatingShoppingList, { props: { expanded: true }, global })
-    await view.findAll('[role="tab"]')[1]!.trigger('click')
-    mocks.removeRecipe.mockResolvedValueOnce({
-      data: {
-        ...initial,
-        items: [],
-        items_count: 0,
-        unchecked_items_count: 0,
-        recipes: [],
-        recipes_count: 0,
-      },
-    })
-    await view.get('[aria-label="Elimină: Supă"]').trigger('click')
-    await view.get('form').trigger('submit')
-    await flushPromises()
-    expect(view.text()).toContain('Nu sunt rețete în această listă.')
-    expect(view.find('.floating-shopping__open').exists()).toBe(true)
-    expect(view.findAll('[role="tab"]')[0]!.text()).toContain('(0)')
-    await view.setProps({ expanded: false })
-    expect(view.find('.floating-shopping').exists()).toBe(false)
-    view.unmount()
-  })
-
-  it('shows closed history recipes read-only without replacing active state', async () => {
-    mocks.getList.mockResolvedValue({ data: { ...structuredClone(initial), id: 9, status: 'closed' } })
-    mocks.route.params = { id: '9' }
-    const store = useActiveShoppingListStore()
-    store.list = structuredClone(initial)
-    const view = mount(ShoppingListView, { global })
-    await flushPromises()
-    await view.findAll('[role="tab"]')[1]!.trigger('click')
-    expect(view.findAll('.shopping-recipes__row')).toHaveLength(2)
-    expect(view.find('[aria-label^="Elimină:"]').exists()).toBe(false)
-    expect(view.find('.shopping-list__actions').exists()).toBe(false)
-    expect(store.list).toEqual(initial)
-    expect(mocks.getOpen).not.toHaveBeenCalled()
     view.unmount()
   })
 

@@ -10,12 +10,18 @@ import type { ProjectTask } from '@/types/projectTasks'
 import { ApiError } from '@/services/api'
 import { projectsApi } from '@/services/projectsApi'
 import { useAuthStore } from '@/stores/auth'
+import { useDailyTasksStore } from '@/stores/dailyTasks'
+import { useProjectConfigurationStore } from '@/stores/projectConfiguration'
+import { useProjectFavoritesStore } from '@/stores/projectFavorites'
 import { useNotificationStore } from '@/stores/notifications'
 import type { Project, ProjectProgressSummary, ProjectStatus } from '@/types/projects'
 import { projectError, projectIcon, projectStatuses } from '@/utils/projectPresentation'
 
 const route = useRoute()
 const auth = useAuthStore()
+const dailyTasks = useDailyTasksStore()
+const configuration = useProjectConfigurationStore()
+const favorites = useProjectFavoritesStore()
 const notifications = useNotificationStore()
 const project = ref<Project | null>(null)
 const summary = ref<ProjectProgressSummary | null>(null)
@@ -67,20 +73,32 @@ async function loadSummary(id: number, request: number): Promise<void> {
     if (request === sequence && refresh === summarySequence) summaryLoading.value = false
   }
 }
+function tasksChanged(): void {
+  if (!project.value) return
+  void dailyTasks.refresh()
+  void loadSummary(project.value.id, sequence)
+}
 async function load(): Promise<void> {
   const request = ++sequence
+  const session = auth.sessionRevision
+  const id = Number(route.params.id)
   loading.value = true
   error.value = ''
   summaryError.value = ''
   project.value = null
   summary.value = null
   try {
-    const response = await projectsApi.get(Number(route.params.id))
+    const response = await configuration.checkProjectAccess(id, () => projectsApi.get(id))
     if (request !== sequence) return
     project.value = response.data
+    favorites.synchronize(response.data)
     void loadSummary(response.data.id, request)
   } catch (failure) {
-    if (request === sequence) error.value = projectError(failure)
+    if (request === sequence) {
+      if (session === auth.sessionRevision && failure instanceof ApiError &&
+        [403, 404].includes(failure.status)) favorites.evict(id)
+      error.value = projectError(failure)
+    }
   } finally {
     if (request === sequence) loading.value = false
   }
@@ -90,6 +108,7 @@ async function changeStatus(status: ProjectStatus): Promise<void> {
   if (actions.value) actions.value.open = false
   const id = project.value.id
   const request = sequence
+  const session = auth.sessionRevision
   const confirmed = await notifications.confirm({
     title:
       status === 'active'
@@ -108,6 +127,10 @@ async function changeStatus(status: ProjectStatus): Promise<void> {
   changingStatus.value = true
   try {
     const response = await projectsApi.status(id, status)
+    if (session === auth.sessionRevision) {
+      favorites.synchronize(response.data)
+      void dailyTasks.refresh()
+    }
     project.value = response.data
     notifications.success('Starea proiectului a fost actualizată.')
     await loadSummary(id, request)
@@ -269,7 +292,7 @@ watch(
           :actions-target="`#${panelId}-task-actions`"
           @busy="tasksBusy = $event"
           @progress="openTaskProgress"
-          @changed="loadSummary(project.id, sequence)"
+          @changed="tasksChanged"
           @access-changed="load"
         />
         <ProjectProgressTab

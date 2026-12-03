@@ -25,15 +25,20 @@ class ProjectTaskService
                 'created_by' => $user->id,
                 'execution_type' => $attributes['execution_type'] ?? $project->default_execution_type,
             ]);
-            $this->validateCalendarFields($task);
-            if ($task->execution_type === ProjectTaskExecutionType::ONE_TIME && $task->status === ProjectStatus::COMPLETED) {
-                throw ValidationException::withMessages(['status' => 'Use the occurrence Done action to complete a one-time task.']);
-            }
+            $this->validateCreation($task);
             $task->save();
             $this->recordActivity($project);
 
             return $task->refresh();
         });
+    }
+
+    public function validateCreation(ProjectTask $task): void
+    {
+        $this->validateCalendarFields($task);
+        if ($task->execution_type === ProjectTaskExecutionType::ONE_TIME && $task->status === ProjectStatus::COMPLETED) {
+            throw ValidationException::withMessages(['status' => 'Use the occurrence Done action to complete a one-time task.']);
+        }
     }
 
     public function update(User $user, Project $project, ProjectTask $task, array $attributes): ProjectTask
