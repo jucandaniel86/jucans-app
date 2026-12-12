@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
+import DonutChart from '@/components/charts/DonutChart.vue'
 import type { BarGrouping, ConfiguredChartData } from '@/types/projectChartDefinitions'
 import { displayDate } from '@/utils/projectTasks'
 
@@ -26,7 +27,7 @@ const colors = [
   '#a15c9d',
   '#677d28',
 ]
-const color = (index: number) => colors[index % colors.length]
+const color = (index: number) => colors[index % colors.length] ?? '#087f8a'
 const points = computed(() => props.chart.series[0]?.points ?? [])
 watch(
   () => props.chart,
@@ -93,18 +94,14 @@ const axis = (value: number) =>
 const negativePie = computed(() =>
   props.chart.segments.some((segment) => Number(segment.value) < 0),
 )
-const pieTotal = computed(() =>
-  props.chart.segments.reduce((sum, segment) => sum + Math.max(0, Number(segment.value)), 0),
+const pieSegments = computed(() =>
+  props.chart.segments.map((segment, index) => ({
+    id: segment.option_id ?? segment.label,
+    value: Number(segment.value),
+    color: color(index),
+    label: `${segment.label}: ${segmentText(segment)}`,
+  })),
 )
-const pieArcs = computed(() => {
-  let offset = 0
-  return props.chart.segments.map((segment) => {
-    const length = pieTotal.value ? (Math.max(0, Number(segment.value)) / pieTotal.value) * 100 : 0
-    const arc = { length, offset }
-    offset += length
-    return arc
-  })
-})
 function segmentText(segment: ConfiguredChartData['segments'][number]): string {
   if (props.chart.pie_aggregation === 'sum') {
     const amount = `${decimal(segment.value)} ${props.chart.unit ?? ''}`.trim()
@@ -159,32 +156,7 @@ function selectOnPlot(event: MouseEvent): void {
       <p v-else-if="negativePie" class="projects-muted">
         Sumele negative sunt afișate mai jos, fără reprezentare în cerc.
       </p>
-      <svg
-        v-else-if="pieTotal > 0"
-        class="configured-chart-pie"
-        viewBox="0 0 180 180"
-        role="img"
-        :aria-label="
-          chart.segments.map((segment) => `${segment.label}: ${segmentText(segment)}`).join('; ')
-        "
-      >
-        <circle
-          v-for="(segment, index) in chart.segments"
-          :key="segment.option_id ?? segment.label"
-          cx="90"
-          cy="90"
-          r="62"
-          pathLength="100"
-          fill="none"
-          :stroke="color(index)"
-          stroke-width="27"
-          :stroke-dasharray="`${pieArcs[index]!.length} ${100 - pieArcs[index]!.length}`"
-          :stroke-dashoffset="-pieArcs[index]!.offset"
-          transform="rotate(-90 90 90)"
-        >
-          <title>{{ segment.label }}: {{ segmentText(segment) }}</title>
-        </circle>
-      </svg>
+      <DonutChart v-else class="configured-chart-pie" :segments="pieSegments" />
       <dl class="configured-chart-segments">
         <div v-for="(segment, index) in chart.segments" :key="segment.option_id ?? segment.label">
           <dt><i :style="{ background: color(index) }" />{{ segment.label }}</dt>

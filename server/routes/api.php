@@ -36,10 +36,21 @@ use App\Http\Controllers\Api\ProjectNoteTypeFieldController;
   use App\Http\Controllers\Api\ProjectProgressController;
   use App\Http\Controllers\Api\ProjectDailyTasksController;
   use App\Http\Controllers\Api\ProjectChartController;
+  use App\Http\Controllers\Api\FinanceController;
+  use App\Http\Controllers\Api\FinanceCatalogController;
+  use App\Http\Controllers\Api\FinanceStatisticsController;
 
   Route::post('/auth/login', [AuthController::class, 'login']);
 
   Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/finance/transactions', [FinanceController::class, 'index']);
+    Route::get('/finance/transactions/{uuid}', [FinanceController::class, 'show'])->whereUuid('uuid');
+    Route::patch('/finance/transactions/{uuid}', [FinanceController::class, 'update'])->whereUuid('uuid');
+    Route::delete('/finance/transactions/{uuid}', [FinanceController::class, 'destroy'])->whereUuid('uuid');
+    Route::post('/finance/import', [FinanceController::class, 'store']);
+    Route::post('/finance/transactions/classify', [FinanceController::class, 'classify']);
+    Route::get('/finance/catalog', [FinanceCatalogController::class, 'index'])->name('finance.catalog');
+    Route::get('/finance/statistics', FinanceStatisticsController::class);
     Route::get('/project-categories', [ProjectCategoryController::class, 'index']);
     Route::get('/projects/daily-tasks', ProjectDailyTasksController::class);
     Route::get('/projects/favorites', [ProjectController::class, 'favorites']);
@@ -206,6 +217,10 @@ use App\Http\Controllers\Api\ProjectNoteTypeFieldController;
     });
 
     Route::prefix('admin')->middleware('admin')->group(function () {
+      Route::post('/finance/categories', [FinanceCatalogController::class, 'storeCategory']);
+      Route::patch('/finance/categories/{category}', [FinanceCatalogController::class, 'updateCategory'])->whereNumber('category');
+      Route::post('/finance/merchants', [FinanceCatalogController::class, 'storeMerchant'])->name('finance.merchants.store');
+      Route::patch('/finance/merchants/{merchant}', [FinanceCatalogController::class, 'updateMerchant'])->whereNumber('merchant')->name('finance.merchants.update');
       Route::get('/meditations', [MeditationController::class, 'index']);
       Route::apiResource('authors', AuthorController::class);
       Route::get('/ingredients', [AdminIngredientController::class, 'index']);

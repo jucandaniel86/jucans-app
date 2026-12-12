@@ -1,0 +1,713 @@
+// @vitest-environment happy-dom
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '@/services/api'
+import type { FinanceStatistics } from '@/services/financeApi'
+import { useAuthStore } from '@/stores/auth'
+import { useFinanceStatisticsStore } from '@/stores/financeStatistics'
+import FinanceView from './FinanceView.vue'
+import { categoryIcons } from './categoryIcons'
+
+vi.mock('@/services/api', () => ({
+  api: { get: vi.fn(), post: vi.fn() },
+  ApiError: class extends Error {},
+  setUnauthorizedHandler: vi.fn(),
+}))
+
+const response: FinanceStatistics = {
+  summary: {
+    income: '2000.00',
+    living_expenses: '150.50',
+    loan_repayments: '200.00',
+    taxes: '30.00',
+    family_transfers: '20.00',
+    bank_fees: '2.00',
+    unclassified_expenses: '5.00',
+    total_expenses: '387.50',
+    total_outflow: '407.50',
+    net_cash_flow: '1592.50',
+  },
+  previous_month: {} as FinanceStatistics['previous_month'],
+  merchants: [],
+  monthly_trend: [],
+  categories: [
+    {
+      id: 2,
+      name: 'Supermarket',
+      icon: 'cart',
+      color: '#27806A',
+      expense_group: 'living',
+      amount_ron: '100.00',
+      percentage_within_group: '66.45',
+      previous_month_amount_ron: '80.00',
+      percentage_change: '25.00',
+    },
+    {
+      id: 3,
+      name: 'Transport',
+      icon: 'car',
+      color: '#356095',
+      expense_group: 'living',
+      amount_ron: '50.50',
+      percentage_within_group: '33.55',
+      previous_month_amount_ron: '0.00',
+      percentage_change: null,
+    },
+    {
+      id: 4,
+      name: 'Taxe',
+      icon: 'tag',
+      color: '#658765',
+      expense_group: 'tax',
+      amount_ron: '30.00',
+      percentage_within_group: '100.00',
+      previous_month_amount_ron: '0.00',
+      percentage_change: null,
+    },
+  ],
+  data_quality: {
+    unclassified_debits: { transaction_count: 2, amount_ron: '5.00' },
+    missing_amount_ron: [{ tx_type: 'debit', currency: 'BTC', transaction_count: 1 }],
+    transactions_by_provider: { ing: 8, nexo: 1 },
+  },
+}
+
+function session() {
+  const pinia = createPinia()
+  useAuthStore(pinia).user = { id: 1, username: 'test', avatar: null, is_admin: false }
+  return pinia
+}
+
+function render(pinia = session()) {
+  return mount(FinanceView, { global: { plugins: [pinia], stubs: { teleport: true } } })
+}
+
+const list = { data: [], links: { next: null } }
+
+describe('Finance Overview', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 12, 12))
+    vi.mocked(api.get).mockImplementation(async (path) =>
+      path.startsWith('/finance/statistics?') ? response : list,
+    )
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  it('shows the living expenses total inside the donut and keeps the arcs selectable', async () => {
+    const view = render()
+    await flushPromises()
+
+    const total = view.get('.finance-overview__donut-total')
+    expect(total.findAll('span, strong').map((part) => part.text())).toEqual([
+      'Total',
+      '150,50',
+      'RON',
+    ])
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('/finance/statistics?month=2026-12')
+
+    await view.get('.finance-overview__donut circle').trigger('click')
+    await flushPromises()
+    expect(view.get('.finance__tabs button[aria-pressed=true]').text()).toBe('Transactions')
+    expect(api.get).toHaveBeenLastCalledWith(
+      expect.stringContaining('category_id=2'),
+      expect.anything(),
+    )
+    view.unmount()
+  })
+
+  it('defaults to Overview, displays only living categories, and drills into the same month', async () => {
+    const view = render()
+    await flushPromises()
+    expect(view.get('.finance__tabs button[aria-pressed=true]').text()).toBe('Overview')
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('/finance/statistics?month=2026-12')
+    expect(view.get('.finance-overview__primary').text()).toContain('150,50 RON')
+    expect(view.get('.finance-overview__totals').text()).toContain('Flux net de numerar')
+    expect(view.get('.finance-overview__quality').text()).toContain('Debite neclasificate: 2')
+    expect(view.get('.finance-overview__quality').text()).toContain(
+      'Tranzacții fără conversie în RON: 1',
+    )
+    expect(
+      view.findAll('.finance-overview__donut circle').map((circle) => circle.attributes('stroke')),
+    ).toEqual(['#27806A', '#356095'])
+    const [supermarket, transport] = view.findAll('.finance-overview__category')
+    expect(supermarket!.text()).toContain('+25,00%')
+    expect(transport!.text()).not.toContain('Luna anterioară')
+    await supermarket!.trigger('click')
+    await flushPromises()
+    expect(view.get('.finance__tabs button[aria-pressed=true]').text()).toBe('Transactions')
+    expect(api.get).toHaveBeenLastCalledWith(
+      '/finance/transactions?start_date=2026-12-01&end_date=2026-12-31&page=1&tx_type=debit&category_id=2&show_fees=0',
+      expect.anything(),
+    )
+    await view.get('.finance__category-filter').trigger('click')
+    expect(api.get).toHaveBeenLastCalledWith(
+      expect.not.stringContaining('category_id'),
+      expect.anything(),
+    )
+    view.unmount()
+  })
+
+  it('shows directional comparisons and keeps the previous amount when the change is unavailable', async () => {
+    const changes = ['25.00', '-25.00', '-0.00', null, 'NaN']
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response,
+      categories: changes.map((percentage_change, index) => ({
+        ...response.categories[0]!,
+        id: index + 10,
+        percentage_change,
+      })),
+    })
+
+    const view = render()
+    await flushPromises()
+    const comparisons = view.findAll('.finance-overview__comparison')
+    expect(comparisons).toHaveLength(5)
+    expect(comparisons[0]!.get('.finance-overview__change--increase').text()).toMatch(
+      /↑\s*\+25,00%/,
+    )
+    expect(comparisons[1]!.get('.finance-overview__change--decrease').text()).toMatch(/↓\s*−25,00%/)
+    expect(comparisons[2]!.get('.finance-overview__change--unchanged').text()).toBe('0,00%')
+    for (const comparison of comparisons.slice(3)) {
+      expect(comparison.text()).toBe('Luna anterioară: 80,00 RON')
+    }
+    view.unmount()
+  })
+
+  it.each([
+    ['100.00', 'increase', /↑\s*\+50,50%/],
+    ['200.00', 'decrease', /↓\s*−24,75%/],
+    ['150.50', 'unchanged', /^0,00%$/],
+    ['0.00', null, null],
+    [undefined, null, null],
+  ])(
+    'compares the Living Expenses card with a previous amount of %s',
+    async (previous, direction, label) => {
+      vi.mocked(api.get).mockResolvedValueOnce({
+        ...response,
+        previous_month: previous
+          ? { ...response.summary, living_expenses: previous }
+          : response.previous_month,
+      })
+
+      const view = render()
+      await flushPromises()
+      const comparison = view.find('.finance-overview__primary-comparison')
+      if (direction && label) {
+        expect(comparison.get(`.finance-overview__change--${direction}`).text()).toMatch(label)
+        expect(comparison.get('small').text()).toBe('vs. luna trecută')
+      } else {
+        expect(comparison.exists()).toBe(false)
+      }
+      expect(api.get).toHaveBeenCalledTimes(1)
+      view.unmount()
+    },
+  )
+
+  it('reuses results across tabs, month navigation, and remounts', async () => {
+    const pinia = session()
+    const view = render(pinia)
+    await flushPromises()
+    await view.get('[aria-label="Luna anterioară"]').trigger('click')
+    await flushPromises()
+    expect(api.get).toHaveBeenLastCalledWith('/finance/statistics?month=2026-11')
+    await view.get('.finance__tabs button:nth-child(3)').trigger('click')
+    await view.get('.finance__tabs button:first-child').trigger('click')
+    await view.get('[aria-label="Luna următoare"]').trigger('click')
+    view.unmount()
+    const returned = render(pinia)
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(returned.find('.finance-overview__primary').exists()).toBe(true)
+    returned.unmount()
+  })
+
+  it('filters the cached trend and averages completed months with data, including recorded zeroes', async () => {
+    const empty: FinanceStatistics['summary'] = {
+      income: '0.00',
+      living_expenses: '0.00',
+      loan_repayments: '0.00',
+      taxes: '0.00',
+      family_transfers: '0.00',
+      bank_fees: '0.00',
+      unclassified_expenses: '0.00',
+      total_expenses: '0.00',
+      total_outflow: '0.00',
+      net_cash_flow: '0.00',
+    }
+    const months = Array.from(
+      { length: 12 },
+      (_, index) => `2026-${String(index + 1).padStart(2, '0')}`,
+    )
+    const expenses: Record<string, string> = {
+      '2026-08': '100.00',
+      '2026-11': '200.01',
+    }
+    const categoryTotals: Record<string, FinanceStatistics['monthly_trend'][number]['categories']> =
+      {
+        '2026-08': [
+          {
+            id: 8,
+            name: 'Restaurante',
+            icon: 'food',
+            expense_group: 'living',
+            amount_ron: '100.00',
+            transaction_count: 1,
+          },
+        ],
+        '2026-11': [{ ...response.categories[0]!, amount_ron: '80.00', transaction_count: 1 }],
+        '2026-12': response.categories.map((category) => ({ ...category, transaction_count: 1 })),
+      }
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response,
+      monthly_trend: ['2025-12', ...months].reverse().map((month) => ({
+        month,
+        categories: categoryTotals[month] ?? [],
+        summary:
+          month === '2026-12'
+            ? response.summary
+            : {
+                ...empty,
+                income: month === '2026-01' ? '20.00' : '0.00',
+                living_expenses: expenses[month] ?? '0.00',
+              },
+      })),
+    })
+
+    const view = render()
+    await flushPromises()
+    await view.get('.finance__tabs button:nth-child(3)').trigger('click')
+    const chart = view.get('.finance-statistics__chart')
+    const periods = view.get('.finance-statistics__periods')
+    const average = view.get('.finance-statistics__average strong')
+    expect(periods.get('[aria-pressed="true"]').text()).toBe('12L')
+    expect(chart.findAll('time').map((label) => label.attributes('datetime'))).toEqual(months)
+    const [january, february] = chart.findAll('li')
+    expect(january!.text()).toMatch(/0,00\s+RON/)
+    expect(january!.find('.finance-statistics__bar').exists()).toBe(true)
+    expect(february!.text()).toContain('Fără date')
+    expect(february!.find('.finance-statistics__bar').exists()).toBe(false)
+    const selected = chart.get('[aria-current="date"]')
+    expect(selected.get('time').attributes('datetime')).toBe('2026-12')
+    expect(selected.text()).toMatch(/150,50\s+RON/)
+    expect(average.text()).toMatch(/^100,00\s+RON$/)
+
+    await periods.get('button:nth-child(2)').trigger('click')
+    expect(periods.get('[aria-pressed="true"]').text()).toBe('6L')
+    expect(chart.findAll('time').map((label) => label.attributes('datetime'))).toEqual(
+      months.slice(-6),
+    )
+    expect(average.text()).toMatch(/^150,01\s+RON$/)
+
+    await periods.get('button:first-child').trigger('click')
+    expect(periods.get('[aria-pressed="true"]').text()).toBe('3L')
+    expect(chart.findAll('time').map((label) => label.attributes('datetime'))).toEqual(
+      months.slice(-3),
+    )
+    expect(chart.get('[aria-current="date"] time').attributes('datetime')).toBe('2026-12')
+    expect(average.text()).toMatch(/^200,01\s+RON$/)
+
+    const category = view.get<HTMLSelectElement>('[aria-label="Categorie"]')
+    expect(category.findAll('option').map((option) => option.text())).toEqual([
+      'Toate categoriile',
+      'Restaurante',
+      'Supermarket',
+      'Transport',
+    ])
+    expect(category.element.selectedIndex).toBe(0)
+    await category.setValue('2')
+    const [october, november, december] = chart.findAll('li')
+    expect(october!.text()).toContain('Fără date')
+    expect(november!.text()).toMatch(/80,00\s+RON/)
+    expect(december!.text()).toMatch(/100,00\s+RON/)
+    expect(average.text()).toMatch(/^80,00\s+RON$/)
+
+    await category.setValue('8')
+    expect(november!.text()).toMatch(/0,00\s+RON/)
+    expect(average.text()).toMatch(/^0,00\s+RON$/)
+    await periods.get('button:nth-child(2)').trigger('click')
+    expect(average.text()).toMatch(/^50,00\s+RON$/)
+    await category.setValue(category.findAll('option')[0]!.element.value)
+    expect(average.text()).toMatch(/^150,01\s+RON$/)
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('/finance/statistics?month=2026-12')
+
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response,
+      monthly_trend: [{ month: '2026-11', categories: [], summary: response.summary }],
+    })
+    await view.get('[aria-label="Luna anterioară"]').trigger('click')
+    await flushPromises()
+    expect(view.get('.finance-statistics__average strong').text()).toMatch(/^150,50\s+RON$/)
+    view.unmount()
+  })
+
+  it('summarizes active merchants for the header month with an independent, local category filter', async () => {
+    const merchants: FinanceStatistics['merchants'] = [
+      {
+        id: 1,
+        name: 'Market Mic',
+        category_id: 2,
+        logo: null,
+        amount_ron: '40.00',
+        transaction_count: 4,
+        average_amount_ron: '10.00',
+      },
+      {
+        id: 2,
+        name: 'Market Mare',
+        category_id: 2,
+        logo: '/images/market.svg',
+        amount_ron: '160.00',
+        transaction_count: 2,
+        average_amount_ron: '80.00',
+      },
+      {
+        id: 3,
+        name: 'Market Inactiv',
+        category_id: 2,
+        logo: null,
+        amount_ron: '0.00',
+        transaction_count: 0,
+        average_amount_ron: null,
+      },
+      {
+        id: 4,
+        name: 'Transport Local',
+        category_id: 3,
+        logo: null,
+        amount_ron: '50.00',
+        transaction_count: 2,
+        average_amount_ron: '25.00',
+      },
+    ]
+    vi.mocked(api.get).mockResolvedValueOnce({ ...response, merchants })
+
+    const view = render()
+    await flushPromises()
+    await view.get('.finance__tabs button:nth-child(3)').trigger('click')
+    const section = view.get('.finance-merchants')
+    const category = section.get<HTMLSelectElement>('select')
+    const trendCategory = view.get<HTMLSelectElement>('.finance-statistics select')
+    expect(category.element.selectedOptions[0]?.textContent).toBe('Supermarket')
+    expect(section.findAll('dd').map((item) => item.text().replace(/\s/g, ' '))).toEqual([
+      '200,00 RON',
+      '6',
+      '33,33 RON',
+      '2',
+    ])
+    const [large, small] = section.findAll('.finance-merchants__row')
+    expect(large!.get('.finance-merchants__name').text()).toBe('Market Mare')
+    expect(small!.get('.finance-merchants__name').text()).toBe('Market Mic')
+    expect(section.findAll('.finance-merchants__row')).toHaveLength(2)
+    expect(large!.text()).toMatch(/160,00\s+RON.*2 tranzacții.*80,00\s+RON.*80%/)
+    expect(small!.get('path').attributes('d')).toBe(categoryIcons.cart)
+    const logo = large!.get('img')
+    expect(logo.attributes('src')).toBe('/images/market.svg')
+    await logo.trigger('error')
+    expect(large!.get('path').attributes('d')).toBe(categoryIcons.cart)
+
+    await trendCategory.setValue('2')
+    await category.setValue('3')
+    expect(trendCategory.element.value).toBe('2')
+    expect(section.findAll('.finance-merchants__name').map((name) => name.text())).toEqual([
+      'Transport Local',
+    ])
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('/finance/statistics?month=2026-12')
+
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response,
+      merchants: [
+        { ...merchants[3]!, amount_ron: '18.00', transaction_count: 3, average_amount_ron: '6.00' },
+      ],
+    })
+    await view.get('[aria-label="Luna anterioară"]').trigger('click')
+    await flushPromises()
+    const previous = view.get('.finance-merchants')
+    expect(previous.get<HTMLSelectElement>('select').element.value).toBe('3')
+    expect(previous.findAll('dd').map((item) => item.text().replace(/\s/g, ' '))).toEqual([
+      '18,00 RON',
+      '3',
+      '6,00 RON',
+      '1',
+    ])
+    expect(api.get).toHaveBeenLastCalledWith('/finance/statistics?month=2026-11')
+    expect(api.get).toHaveBeenCalledTimes(2)
+    view.unmount()
+  })
+
+  it('compares living categories by absolute difference on a common scale', async () => {
+    const [supermarket, transport, taxes] = response.categories
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response,
+      categories: [
+        { ...supermarket!, amount_ron: '120.00', previous_month_amount_ron: '20.00' },
+        { ...transport!, amount_ron: '10.00', previous_month_amount_ron: '200.00' },
+        {
+          ...transport!,
+          id: 8,
+          name: 'Restaurante',
+          amount_ron: '0.00',
+          previous_month_amount_ron: '30.00',
+        },
+        taxes!,
+      ],
+    })
+
+    const view = render()
+    await flushPromises()
+    await view.get('.finance__tabs button:nth-child(3)').trigger('click')
+    const comparison = view.get('.finance-merchants + .finance-comparison')
+    expect(comparison.get('.finance-comparison__partial').text()).toContain('este în curs')
+    const rows = comparison.findAll('.finance-comparison__row')
+    expect(rows.map((row) => row.get('strong').text())).toEqual([
+      'Transport',
+      'Supermarket',
+      'Restaurante',
+    ])
+    const [largest, next] = rows
+    expect(largest!.get('.decrease').text()).toMatch(/↓\s*190,00\s+RON/)
+    expect(next!.get('.increase').text()).toMatch(/↑\s*100,00\s+RON/)
+    expect(largest!.get('.finance-comparison__bar--current').attributes('style')).toContain(
+      'width: 5%',
+    )
+    expect(largest!.findAll('.finance-comparison__bar')[1]!.attributes('style')).toContain(
+      'width: 100%',
+    )
+    expect(next!.get('.finance-comparison__bar--current').attributes('style')).toContain(
+      'width: 60%',
+    )
+    expect(next!.findAll('.finance-comparison__amount').map((amount) => amount.text())).toEqual([
+      expect.stringMatching(/dec\. 2026.*120,00\s+RON/),
+      expect.stringMatching(/nov\. 2026.*20,00\s+RON/),
+    ])
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('/finance/statistics?month=2026-12')
+    view.unmount()
+  })
+
+  it.each([
+    ['0.00', false],
+    ['20.00', true],
+  ])(
+    'distinguishes an empty prior month from recorded zeroes with prior income of %s',
+    async (income, hasData) => {
+      vi.setSystemTime(new Date(2027, 0, 15, 12))
+      vi.mocked(api.get).mockResolvedValueOnce({
+        ...response,
+        categories: [{ ...response.categories[0]!, previous_month_amount_ron: '0.00' }],
+        previous_month: { ...response.previous_month, income },
+      })
+      const view = render()
+      await flushPromises()
+      await view.get('.finance__tabs button:nth-child(3)').trigger('click')
+      const comparison = view.get('.finance-comparison')
+      const previous = comparison.findAll('.finance-comparison__amount')[1]!
+      expect(previous.find('.finance-comparison__bar').exists()).toBe(hasData)
+      if (hasData) {
+        expect(previous.text()).toMatch(/0,00\s+RON/)
+        expect(comparison.get('.increase').text()).toMatch(/↑\s*100,00\s+RON/)
+      } else {
+        expect(previous.text()).toContain('Fără date')
+        expect(comparison.get('.finance-comparison__difference').text()).toBe('Fără comparație')
+      }
+      view.unmount()
+    },
+  )
+
+  it('drills down from each Statistics section once and replaces stale transaction filters', async () => {
+    const trend = ['2026-10', '2026-11', '2026-12'].map((month) => ({
+      month,
+      summary: response.summary,
+      categories: [],
+    }))
+    const stats: FinanceStatistics = {
+      ...response,
+      monthly_trend: trend,
+      merchants: [
+        {
+          id: 7,
+          name: 'Market Mare',
+          category_id: 2,
+          logo: null,
+          amount_ron: '75.00',
+          transaction_count: 1,
+          average_amount_ron: '75.00',
+        },
+      ],
+    }
+    vi.mocked(api.get).mockImplementation(async (path) =>
+      path.startsWith('/finance/statistics?') ? stats : list,
+    )
+    const view = render()
+    await flushPromises()
+    const statsTab = view.get('.finance__tabs button:nth-child(3)')
+    await statsTab.trigger('click')
+    await view.get('.finance-statistics__periods button:first-child').trigger('click')
+    await view.get<HTMLSelectElement>('.finance-statistics select').setValue('2')
+
+    async function drill(selector: string, query: string) {
+      const before = vi.mocked(api.get).mock.calls.length
+      const button = view.get(selector)
+      expect(button.get('.finance-statistics__chevron').attributes('aria-hidden')).toBe('true')
+      await button.trigger('click')
+      await flushPromises()
+      expect(view.get('.finance__tabs button[aria-pressed=true]').text()).toBe('Transactions')
+      expect(api.get).toHaveBeenCalledTimes(before + 1)
+      expect(api.get).toHaveBeenLastCalledWith('/finance/transactions?' + query, expect.anything())
+    }
+
+    const november = 'start_date=2026-11-01&end_date=2026-11-30&page=1'
+    await drill(
+      '.finance-statistics__chart li:nth-child(2) button',
+      november + '&tx_type=debit&category_id=2&show_fees=0',
+    )
+    expect(view.get('.finance__category-filter').text()).toContain('Supermarket')
+    await view.get<HTMLSelectElement>('[aria-label="Furnizor"]').setValue('nexo')
+    await statsTab.trigger('click')
+    await flushPromises()
+    expect(view.get('.finance-statistics__periods [aria-pressed="true"]').text()).toBe('3L')
+    await drill('.finance-merchants__row button', november + '&merchant_id=7&show_fees=1')
+    expect(view.get('.finance__merchant-filter').text()).toContain('Market Mare')
+    expect(view.find('.finance__category-filter').exists()).toBe(false)
+
+    await statsTab.trigger('click')
+    await drill(
+      '.finance-comparison__row:first-child button',
+      november + '&tx_type=debit&category_id=3&show_fees=0',
+    )
+    expect(view.get('.finance__category-filter').text()).toContain('Transport')
+    expect(view.find('.finance__merchant-filter').exists()).toBe(false)
+    await statsTab.trigger('click')
+    const category = view.get<HTMLSelectElement>('.finance-statistics select')
+    await category.setValue(category.get('option').element.value)
+    await drill(
+      '.finance-statistics__chart li:first-child button',
+      'start_date=2026-10-01&end_date=2026-10-31&page=1&show_fees=0',
+    )
+    expect(view.find('.finance__category-filter').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('drills down from each Overview KPI with the selected month and one transaction request', async () => {
+    const view = render()
+    await flushPromises()
+    await view.get('[aria-label="Luna anterioară"]').trigger('click')
+    await flushPromises()
+    const overviewTab = view.get('.finance__tabs button:first-child')
+    const metrics = [
+      'living_expenses',
+      'income',
+      'loan_repayments',
+      'taxes',
+      'family_transfers',
+      'bank_fees',
+      'unclassified_expenses',
+      'total_expenses',
+      'total_outflow',
+    ]
+    const selector = 'button.finance-overview__primary, .finance-overview__totals button'
+    expect(view.get('.finance-overview__totals > div:last-child dt').text()).toBe(
+      'Flux net de numerar',
+    )
+    expect(view.findAll(selector)).toHaveLength(metrics.length)
+
+    for (const [index, metric] of metrics.entries()) {
+      const before = vi.mocked(api.get).mock.calls.length
+      const button = view.findAll(selector)[index]!
+      expect(button.get('.finance-overview__chevron').attributes('aria-hidden')).toBe('true')
+      await button.trigger('click')
+      await flushPromises()
+      expect(view.get('.finance__tabs button[aria-pressed=true]').text()).toBe('Transactions')
+      expect(view.find('.finance__summary-filter').exists()).toBe(true)
+      expect(view.find('.finance__filters').exists()).toBe(false)
+      expect(api.get).toHaveBeenCalledTimes(before + 1)
+      expect(api.get).toHaveBeenLastCalledWith(
+        `/finance/transactions?start_date=2026-11-01&end_date=2026-11-30&page=1&summary_metric=${metric}&show_fees=0`,
+        expect.anything(),
+      )
+      await overviewTab.trigger('click')
+    }
+
+    await view.get('.finance__tabs button:nth-child(2)').trigger('click')
+    await view.get('.finance__summary-filter').trigger('click')
+    expect(view.find('.finance__filters').exists()).toBe(true)
+    expect(api.get).toHaveBeenLastCalledWith(
+      '/finance/transactions?start_date=2026-11-01&end_date=2026-11-30&page=1&show_fees=0',
+      expect.anything(),
+    )
+    view.unmount()
+  })
+
+  it('deduplicates in-flight requests and discards results invalidated by a mutation or a session change', async () => {
+    const pinia = session()
+    const store = useFinanceStatisticsStore(pinia)
+    let finish!: (data: FinanceStatistics) => void
+    vi.mocked(api.get).mockReturnValueOnce(
+      new Promise<FinanceStatistics>((resolve) => (finish = resolve)),
+    )
+    const before = store.load('2026-12')
+    await store.load('2026-12')
+    expect(api.get).toHaveBeenCalledTimes(1)
+    store.invalidate('2026-11')
+    await store.load('2026-12')
+    finish({ ...response, categories: [] })
+    await before
+    expect(store.entries.get('2026-12')).toEqual({ status: 'ready', data: response })
+    useAuthStore(pinia).sessionRevision++
+    expect(store.entries.size).toBe(0)
+    await store.load('2026-12')
+    expect(api.get).toHaveBeenCalledTimes(3)
+  })
+
+  it('shows a loading state, a retry, and an empty month without zero KPIs', async () => {
+    vi.mocked(api.get)
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce({
+        ...response,
+        categories: [],
+        data_quality: {
+          unclassified_debits: { transaction_count: 0, amount_ron: '0.00' },
+          missing_amount_ron: [],
+          transactions_by_provider: { ing: 0, nexo: 0 },
+        },
+      })
+    const view = render()
+    expect(view.text()).toContain('Se încarcă')
+    await flushPromises()
+    expect(view.get('[role="alert"]').text()).toContain('Nu am putut încărca')
+    await view.get('.finance__status--error button').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('Nu există tranzacții înregistrate')
+    expect(view.find('.finance-overview__primary').exists()).toBe(false)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    view.unmount()
+  })
+
+  it('refreshes Overview after classification and import without listing transactions', async () => {
+    const view = render()
+    await flushPromises()
+    vi.mocked(api.post).mockResolvedValueOnce({ classified: 1, remaining: 0 })
+    await view.get('[aria-label="Opțiuni Finance"]').trigger('click')
+    await view.get('.finance-dialog__menu button').trigger('click')
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(2)
+    vi.mocked(api.post).mockResolvedValueOnce({
+      parsed: 1,
+      imported: 1,
+      duplicates: 0,
+      errors: [],
+      latest_imported_month: '2026-11',
+    })
+    await view.get('[aria-label="Importă extras"]').trigger('click')
+    const input = view.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['fixture'], 'ing.csv')] })
+    await input.trigger('change')
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(3)
+    expect(api.get).toHaveBeenLastCalledWith('/finance/statistics?month=2026-11')
+    view.unmount()
+  })
+})

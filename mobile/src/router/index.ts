@@ -56,6 +56,11 @@ const router = createRouter({
           component: () => import('@/views/projects/ProjectsView.vue'),
         },
         {
+          path: 'finance',
+          name: 'finance',
+          component: () => import('@/views/finance/FinanceView.vue'),
+        },
+        {
           path: 'projects/create',
           name: 'project-create',
           component: () => import('@/views/projects/ProjectFormView.vue'),
@@ -156,6 +161,12 @@ const router = createRouter({
           path: 'admin/authors',
           name: 'admin-authors',
           component: AdminAuthorsView,
+          meta: { requiresAdmin: true },
+        },
+        {
+          path: 'admin/finance',
+          name: 'admin-finance',
+          component: () => import('@/views/finance/FinanceCatalogAdminView.vue'),
           meta: { requiresAdmin: true },
         },
         {

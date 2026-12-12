@@ -6,10 +6,12 @@ export type MenuRouteName =
   | 'shopping-lists'
   | 'diets-lists'
   | 'admin-authors'
+  | 'admin-finance'
   | 'admin-ingredients'
   | 'admin-recipe-reviews'
   | 'meditation'
   | 'projects'
+  | 'finance'
 
 export type MenuMarkerClass =
   'drawer-link__mark--turquoise' | 'drawer-link__mark--pink' | 'drawer-link__mark--yellow'
@@ -19,7 +21,7 @@ export interface MenuItem {
   label: string
   routeName: MenuRouteName | null
   markerClass: MenuMarkerClass
-  icon?: 'heart'
+  icon?: 'heart' | 'wallet'
   restricted: boolean
   hideWhenRestricted?: boolean
   soon: boolean
@@ -49,6 +51,15 @@ export const MENU_SECTIONS: MenuSection[] = [
         label: 'Projects',
         routeName: 'projects',
         markerClass: 'drawer-link__mark--turquoise',
+        restricted: false,
+        soon: false,
+      },
+      {
+        id: 'finance',
+        label: 'Finance',
+        routeName: 'finance',
+        markerClass: 'drawer-link__mark--turquoise',
+        icon: 'wallet',
         restricted: false,
         soon: false,
       },
@@ -120,6 +131,15 @@ export const MENU_SECTIONS: MenuSection[] = [
         routeName: 'admin-authors',
         markerClass: 'drawer-link__mark--pink',
         restricted: true,
+        soon: false,
+      },
+      {
+        id: 'admin-finance',
+        label: 'Catalog Finance',
+        routeName: 'admin-finance',
+        markerClass: 'drawer-link__mark--turquoise',
+        restricted: true,
+        hideWhenRestricted: true,
         soon: false,
       },
       {

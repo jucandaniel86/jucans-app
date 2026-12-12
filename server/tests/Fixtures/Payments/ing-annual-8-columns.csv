@@ -1,0 +1,27 @@
+Data,,,Detalii tranzactie,Debit,,Credit,Sold
+9 noiembrie 2026,,,Cumparare POS,"12,50",,,"1.234,56"
+,,,Numar card: 1111****2222,,,,
+,,,Tranzacție la: Atelier RO Oras Test,,,,
+,,,Data autorizarii: 08-11-2026,,,,
+,,,Numar autorizare: 000301,,,,
+9 noiembrie 2026,,,Plati cu cardul de tip transfer fonduri,"19,75",,,"1.234,56"
+,,,Tranzactie la: Demo US Shop RO Oras,,,,
+,,,Data autorizarii: 08-11-2026,,,,
+,,,Numar autorizare: 000302,,,,
+Sold final,,,,,,"1.234,56",
+Data,,,Detalii tranzactie,Debit,,Credit,Sold
+10 noiembrie 2026,,,Plati cu cardul de tip transfer fonduri,"25,00",,,"1.234,56"
+,,,Tranzactie la: Platforma RO Oras Test,,,,
+,,,Data autorizarii: 09-11-2026,,,,
+,,,Numar autorizare: 000303,,,,
+10 noiembrie 2026,,,Cumparare POS,"27,25",,,"1.234,56"
+,,,Tranzactie la: Platforma RO Oras Test,,,,
+,,,Terminal: Override RO Oras Test,,,,
+,,,Comerciant: Comerciant explicit,,,,
+,,,Beneficiar: Beneficiar explicit,,,,
+,,,Catre: Destinatar explicit,,,,
+,,,Data autorizarii: 09-11-2026,,,,
+,,,Numar autorizare: 000304,,,,
+11 noiembrie 2026,,,Incasare,,,"35,80","1.234,56"
+,,,Referinta: 0000000000000000000007,,,,
+Sold iniţial,,,,"500,00",,,

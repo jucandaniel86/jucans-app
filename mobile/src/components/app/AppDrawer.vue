@@ -116,6 +116,19 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
                 class="drawer-link__heart"
                 aria-hidden="true"
               />
+              <svg
+                v-else-if="item.icon === 'wallet'"
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M20 9V6H6a3 3 0 0 0 0 6h15v7H6a3 3 0 0 1-3-3V9m18 3h-5v4h5" />
+              </svg>
               <span v-else class="drawer-link__mark" :class="item.markerClass" aria-hidden="true" />
               <span>{{ item.label }}</span>
             </RouterLink>

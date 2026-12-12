@@ -1,0 +1,20 @@
+Transaction,Type,Credit Line,Input Currency,Input Amount,Output Currency,Output Amount,USD Equivalent,Fee,Fee Currency,Details,Date / Time (UTC)
+DEMO-PURCHASE,Nexo Card Purchase,,USD,-11.65,EUR,10.00,$999.99,-,-,"approved / Demo Shop, ""Example"" | Demo City | ROU",2025-11-08 10:00:00
+DEMO-FEE,Nexo Card Transaction Fee,,USD,-0.23,EUR,0.20,$0.23,-,-,approved / 2.00% Exchange Fee,2025-11-08 10:00:00
+DEMO-SETTLE,Credit Card Fiatx Exchange To Withdraw,,EURX,-10.20,EUR,10.20,$11.88,-,-,approved / EUR,2025-11-08 10:00:00
+DEMO-CARD-FX,Exchange,,BTC,-0.00010001,EUR,10.20,$11.88,-,-,approved / Nexo Card / Exchange BTC to EUR,2025-11-08 10:00:02
+DEMO-CARD-CREDIT,Exchange Deposited On,,EUR,10.20,EURX,10.20,$11.88,-,-,approved / EUR to EURX,2025-11-08 10:00:02
+DEMO-CARD-PAYMENT,Withdraw Exchanged,,EUR,-10.20,EUR,10.20,$11.88,-,-,approved / EUR withdrawal,2025-11-09 07:00:00
+DEMO-EXTERNAL,Exchange To Withdraw,,EURX,24.00,EUR,22.00,$25.66,2.00,EURX,approved / EURX to EUR,2025-11-08 12:00:00
+DEMO-EXTERNAL-PAYMENT,Withdraw Exchanged,,EUR,-22.00,EUR,22.00,$25.66,-,-,approved / EUR withdrawal,2025-11-08 12:05:00
+DEMO-EXCHANGE,Exchange,,BTC,-0.00040001,EUR,40.11,$46.80,-,-,approved / Exchange BTC to EUR,2025-11-08 13:00:00
+DEMO-EXCHANGE-CREDIT,Exchange Deposited On,,EUR,40.11,EURX,40.11,$46.80,-,-,approved / EUR to EURX,2025-11-08 13:00:00
+DEMO-CRYPTO,Top up Crypto,,BTC,0.00001230,BTC,0.00001230,$1.20,-,-,approved / demo-address,2025-11-08 14:00:00
+DEMO-ATM,Credit Card Withdrawal Credit,,xUSD,-50.00,xUSD,50.00,$50,-,-,approved / Nexo Card Demo Withdrawal,2025-11-08 14:10:00
+DEMO-ATM-FX,Exchange Credit,,xUSD,-50.00,EURX,44.00,$50,-,-,approved / Nexo Card Demo Withdrawal,2025-11-08 14:10:00
+DEMO-ATM-PAYMENT,Exchange Credit,,EURX,-44.00,EUR,44.00,$50,-,-,approved / Nexo Card Demo Withdrawal,2025-11-09 15:10:00
+DEMO-RON,Nexo Card Purchase,,USD,-11.25,RON,49.50,$11.25,-,-,approved / Demo RON Shop | Demo City | ROU,2025-11-08 15:00:00
+DEMO-EXACT-FX,Exchange,,EUR,-20.00,RON,101.50,$23.40,-,-,approved / Exchange EUR to RON,2025-11-08 16:00:00
+DEMO-REJECTED,Nexo Card Purchase,,USD,-11.65,EUR,10.00,$11.65,-,-,rejected / Demo Shop | Demo City | ROU,2025-11-08 17:00:00
+DEMO-PENDING,Nexo Card Purchase,,USD,-11.65,EUR,10.00,$11.65,-,-,pending / Demo Shop | Demo City | ROU,2025-11-08 18:00:00
+DEMO-INTEREST,Interest,Classic,xUSD,-0.05,xUSD,0.05,$0.05,-,-,approved / Interest,2025-11-08 19:00:00
