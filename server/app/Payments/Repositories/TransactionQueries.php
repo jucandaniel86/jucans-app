@@ -2,6 +2,7 @@
 
 namespace App\Payments\Repositories;
 
+use App\Models\FinanceCategory;
 use App\Models\Transaction;
 use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -12,6 +13,8 @@ use Illuminate\Support\Facades\DB;
 
 class TransactionQueries
 {
+    public const INCOME_FIELDS = ['salary_income', 'social_benefits_income', 'other_income', 'unclassified_income'];
+
     public const EXPENSE_FIELDS = [
         'living' => 'living_expenses',
         'loan' => 'loan_repayments',
@@ -20,9 +23,17 @@ class TransactionQueries
         'fee' => 'bank_fees',
     ];
 
-    public const TOTAL_EXPENSE_FIELDS = ['living_expenses', 'loan_repayments', 'taxes', 'bank_fees', 'unclassified_expenses'];
+    public const LOAN_FIELDS = ['regular_loan_repayments', 'early_loan_repayments'];
 
-    public const SUMMARY_METRICS = ['income', ...self::TOTAL_EXPENSE_FIELDS, 'family_transfers', 'total_expenses', 'total_outflow'];
+    public const TOTAL_EXPENSE_FIELDS = ['living_expenses', ...self::LOAN_FIELDS, 'taxes', 'bank_fees', 'unclassified_expenses'];
+
+    private const OUTFLOW_FIELDS = [...self::TOTAL_EXPENSE_FIELDS, 'family_transfers'];
+
+    public const SUMMARY_METRICS = [
+        'income', ...self::INCOME_FIELDS, 'incoming_family_transfers', ...self::TOTAL_EXPENSE_FIELDS,
+        'loan_repayments', 'family_transfers', 'total_expenses', 'total_outflow', 'unclassified_refunds',
+        'category_expenses', 'merchant_expenses',
+    ];
 
     /**
      * Date filters are inclusive calendar dates in YYYY-MM-DD format.
@@ -66,14 +77,22 @@ class TransactionQueries
             $query->where('merchant_id', $merchantId);
         }
 
-        if ($summaryMetric !== null) {
+        if ($summaryMetric === 'merchant_expenses') {
+            $this->merchantExpenseTransactions($query)->select('transactions.*');
+        } elseif ($summaryMetric !== null) {
             $fields = match ($summaryMetric) {
+                'income' => self::INCOME_FIELDS,
+                'loan_repayments' => self::LOAN_FIELDS,
                 'total_expenses' => self::TOTAL_EXPENSE_FIELDS,
-                'total_outflow' => [...self::TOTAL_EXPENSE_FIELDS, 'family_transfers'],
+                'total_outflow', 'category_expenses' => self::OUTFLOW_FIELDS,
                 default => [$summaryMetric],
             };
             $this->summaryTransactions($query)->select('transactions.*')
                 ->whereIn(DB::raw($this->summaryFieldSql()), $fields);
+            if ($summaryMetric === 'category_expenses') {
+                $query->whereNotNull('category.id')->where(fn (Builder $items) => $items
+                    ->where('transactions.tx_type', '!=', 'fee')->orWhere('category.expense_group', 'fee'));
+            }
         } elseif (! $showFees) {
             $query->where('tx_type', '!=', 'fee');
         }
@@ -83,9 +102,9 @@ class TransactionQueries
             ->paginate($perPage, page: $page);
     }
 
-    public function findTransaction(User $user, string $uuid): Transaction
+    public function findTransaction(User $user, string $uuid, array $relations = ['merchant', 'category']): Transaction
     {
-        return Transaction::with(['merchant', 'category'])->whereBelongsTo($user)->findOrFail($uuid);
+        return Transaction::with($relations)->whereBelongsTo($user)->findOrFail($uuid);
     }
 
     public function monthlyStatistics(User $user, string $from, string $until): Collection
@@ -96,7 +115,7 @@ class TransactionQueries
             ->selectRaw("{$month} as month")
             ->selectRaw($this->summaryFieldSql().' AS summary_field')
             ->addSelect('transactions.tx_type', 'category.id', 'category.name', 'category.icon', 'category.color', 'category.expense_group')
-            ->selectRaw("SUM(CASE WHEN transactions.tx_type = 'credit' THEN transactions.amount_ron ELSE ABS(transactions.amount_ron) END) as amount_ron")
+            ->selectRaw('SUM('.$this->summaryAmountSql().') as amount_ron')
             ->selectRaw('COUNT(*) as transaction_count')
             ->groupByRaw($month)
             ->groupBy('transactions.tx_type', 'category.id', 'category.name', 'category.icon', 'category.color', 'category.expense_group', 'summary_field')
@@ -107,13 +126,11 @@ class TransactionQueries
     {
         $month = 'SUBSTR(transactions.transaction_date, 1, 7)';
 
-        return $this->statisticsTransactions($user, $from, $until)
+        return $this->merchantExpenseTransactions($this->statisticsTransactions($user, $from, $until))
             ->join('finance_merchants as merchant', 'merchant.id', '=', 'transactions.merchant_id')
-            ->whereIn('transactions.tx_type', ['debit', 'fee'])
-            ->whereNotNull('transactions.amount_ron')
             ->selectRaw("{$month} as month")
             ->addSelect('merchant.id', 'merchant.name', 'merchant.logo', 'merchant.category_id')
-            ->selectRaw('SUM(ABS(transactions.amount_ron)) as amount_ron, COUNT(*) as transaction_count')
+            ->selectRaw('SUM('.$this->summaryAmountSql().') as amount_ron, COUNT(*) as transaction_count')
             ->groupByRaw($month)
             ->groupBy('merchant.id', 'merchant.name', 'merchant.logo', 'merchant.category_id')
             ->toBase()->get();
@@ -140,21 +157,53 @@ class TransactionQueries
     private function summaryTransactions(Builder $query): Builder
     {
         return $query->leftJoin('finance_categories as category', 'category.id', '=', 'transactions.category_id')
-            ->whereIn('transactions.tx_type', ['credit', 'debit', 'fee'])
+            ->whereIn('transactions.tx_type', ['credit', 'debit', 'fee', 'refund'])
             ->whereNotNull('transactions.amount_ron');
+    }
+
+    private function merchantExpenseTransactions(Builder $query): Builder
+    {
+        return $this->summaryTransactions($query)
+            ->whereIn(DB::raw($this->summaryFieldSql()), self::OUTFLOW_FIELDS);
+    }
+
+    private function summaryAmountSql(): string
+    {
+        return "CASE transactions.tx_type
+            WHEN 'credit' THEN transactions.amount_ron
+            WHEN 'refund' THEN -ABS(transactions.amount_ron)
+            ELSE ABS(transactions.amount_ron)
+        END";
     }
 
     private function summaryFieldSql(): string
     {
+        $earlyLoanCategory = FinanceCategory::EARLY_LOAN_REPAYMENTS;
         $debitCases = '';
         foreach (self::EXPENSE_FIELDS as $group => $field) {
-            $debitCases .= " WHEN '{$group}' THEN '{$field}'";
+            $fieldSql = $group === 'loan'
+                ? "CASE category.name WHEN '{$earlyLoanCategory}' THEN 'early_loan_repayments' ELSE 'regular_loan_repayments' END"
+                : "'{$field}'";
+            $debitCases .= " WHEN '{$group}' THEN {$fieldSql}";
         }
 
         return "CASE transactions.tx_type
-            WHEN 'credit' THEN 'income'
+            WHEN 'credit' THEN CASE
+                WHEN category.expense_group = 'family' THEN 'incoming_family_transfers'
+                WHEN category.is_income THEN CASE category.name
+                    WHEN 'Salary' THEN 'salary_income'
+                    WHEN 'Social Benefits' THEN 'social_benefits_income'
+                    WHEN 'Other Income' THEN 'other_income'
+                    ELSE 'unclassified_income'
+                END
+                ELSE 'unclassified_income'
+            END
             WHEN 'fee' THEN 'bank_fees'
             WHEN 'debit' THEN CASE category.expense_group{$debitCases} ELSE 'unclassified_expenses' END
+            WHEN 'refund' THEN CASE
+                WHEN category.is_income THEN 'unclassified_refunds'
+                ELSE CASE category.expense_group{$debitCases} ELSE 'unclassified_refunds' END
+            END
         END";
     }
 }

@@ -108,6 +108,96 @@ class FinanceCatalogApiTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_ing_installments_are_categorized_without_overriding_existing_assignments(): void
+    {
+        $this->seed(FinanceCatalogSeeder::class);
+        Sanctum::actingAs($this->user('owner'));
+        $loan = FinanceCategory::where('name', 'Loan Repayments')->firstOrFail();
+        $this->assertSame('loan', $loan->expense_group);
+        $csv = <<<'CSV'
+            Data,,,Detalii tranzactie,,Debit,Credit
+            1 noiembrie 2026,,,Transfer Home'Bank,,"125,50",
+            ,,,Detalii:   rATĂ    CrEdIt - test,,,
+            ,,,Referinta: 0000000000000000000011,,,
+            2 noiembrie 2026,,,Transfer Home'Bank,,"5,00",
+            ,,,Detalii: Plata utilitati,,,
+            ,,,Referinta: 0000000000000000000012,,,
+            3 noiembrie 2026,,,Transfer Home'Bank,,,"6,00"
+            ,,,Detalii: Rata Credit test,,,
+            ,,,Referinta: 0000000000000000000013,,,
+            4 noiembrie 2026,,,Transfer recurent,,"7,00",
+            ,,,Detalii: Rata Credit test,,,
+            ,,,Referinta: 0000000000000000000014,,,
+            5 noiembrie 2026,,,Transfer Home'Bank,,"8,00",
+            ,,,Detalii: Rata Creditare test,,,
+            ,,,Referinta: 0000000000000000000015,,,
+            6 noiembrie 2026,,,Transfer Home'Bank,,"9,00",
+            ,,,Detalii: Rata Credit test,,,
+            ,,,Beneficiar: Lidl,,,
+            ,,,Referinta: 0000000000000000000016,,,
+            CSV;
+
+        $this->upload('ing', $csv)->assertOk()->assertJsonPath('imported', 6)->assertJsonPath('errors', []);
+        $rows = Transaction::orderBy('transaction_date')->get();
+        $this->assertSame([$loan->id, null, null, null, null, $rows[5]->merchant->category_id], $rows->pluck('category_id')->all());
+        $this->assertNull($rows[0]->merchant_id);
+        $this->assertSame('125.50', $rows[0]->amount_ron);
+        $this->assertSame('0000000000000000000011', $rows[0]->original_tx_id);
+        $other = FinanceCategory::where('name', 'Other')->value('id');
+        $merchantId = $rows[5]->merchant_id;
+        $this->patchJson("/api/finance/transactions/{$rows[5]->uuid}", ['category_id' => $other])->assertOk();
+
+        $this->upload('ing', $csv)->assertOk()->assertJsonPath('imported', 0)->assertJsonPath('duplicates', 6);
+        $this->assertDatabaseCount('transactions', 6);
+        $this->assertSame($loan->id, $rows[0]->fresh()->category_id);
+        $this->assertSame($other, $rows[5]->fresh()->category_id);
+        $this->assertSame($merchantId, $rows[5]->fresh()->merchant_id);
+    }
+
+    public function test_manually_classified_early_loan_repayment_survives_reimport(): void
+    {
+        Sanctum::actingAs($this->user('owner'));
+        $regular = FinanceCategory::where('name', 'Loan Repayments')->firstOrFail();
+        $early = FinanceCategory::where('name', FinanceCategory::EARLY_LOAN_REPAYMENTS)->firstOrFail();
+        $this->getJson('/api/finance/catalog')->assertOk()->assertJsonFragment([
+            'id' => $early->id, 'name' => $early->name, 'expense_group' => 'loan',
+        ]);
+        $csv = <<<'CSV'
+            Data,,,Detalii tranzactie,,Debit,Credit
+            1 noiembrie 2026,,,Transfer Home'Bank,,"125,50",
+            ,,,Detalii: Rata Credit test,,,
+            ,,,Referinta: 0000000000000000000011,,,
+            2 noiembrie 2026,,,Transfer Home'Bank,,"220,00",
+            ,,,Detalii: Rata Credit test,,,
+            ,,,Referinta: 0000000000000000000012,,,
+            CSV;
+        $this->upload('ing', $csv)->assertOk()->assertJsonPath('imported', 2);
+        [$monthly, $additional] = Transaction::orderBy('transaction_date')->get();
+        $this->assertSame($regular->id, $additional->category_id);
+        $this->patchJson("/api/finance/transactions/{$additional->uuid}", ['category_id' => $early->id])
+            ->assertOk()->assertJsonPath('data.category.name', $early->name);
+
+        $this->upload('ing', $csv)->assertOk()->assertJsonPath('imported', 0)->assertJsonPath('duplicates', 2);
+        $this->assertSame($regular->id, $monthly->fresh()->category_id);
+        $this->assertSame($early->id, $additional->fresh()->category_id);
+        $this->assertSame('220.00', $additional->fresh()->amount_ron);
+        $this->assertSame($additional->details, $additional->fresh()->details);
+    }
+
+    public function test_loan_category_setup_reuses_the_existing_category(): void
+    {
+        $loan = FinanceCategory::where('name', 'Loan Repayments')->firstOrFail();
+        $loan->update(['icon' => 'home', 'color' => '#123456', 'expense_group' => 'living']);
+        $migration = require database_path('migrations/2026_12_12_000002_ensure_loan_repayments_category.php');
+        $migration->up();
+        $migration->up();
+
+        $this->assertSame(1, FinanceCategory::where('name', 'Loan Repayments')->count());
+        $this->assertSame('loan', $loan->fresh()->expense_group);
+        $this->assertSame('home', $loan->fresh()->icon);
+        $this->assertSame('#123456', $loan->fresh()->color);
+    }
+
     public function test_admin_can_create_and_edit_catalog_and_upload_first_party_logos(): void
     {
         Storage::fake('recipe_images');

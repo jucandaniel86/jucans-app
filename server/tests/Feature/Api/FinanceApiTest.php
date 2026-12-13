@@ -211,6 +211,110 @@ class FinanceApiTest extends TestCase
         $this->assertSoftDeleted($row);
     }
 
+    public function test_manual_ing_transfer_classification_preserves_direction_and_survives_reimport(): void
+    {
+        Sanctum::actingAs($this->user('owner'));
+        $family = FinanceCategory::where('name', 'Family Transfers')->firstOrFail();
+        $csv = <<<'CSV'
+            ,Data,,,Detalii tranzactie,,,Debit,,Credit
+            10 noiembrie 2026,,,Incasare,,,,,"100,00",
+            ,,,Referinta: 100001,,,,,,
+            10 noiembrie 2026,,,Incasare,,,,,"50,00",
+            ,,,Referinta: 100002,,,,,,
+            10 noiembrie 2026,,,Transfer Home'Bank,,,"30,00",,,
+            ,,,Referinta: 100003,,,,,,
+            10 noiembrie 2026,,,Transfer Home'Bank,,,"20,00",,,
+            ,,,Referinta: 100004,,,,,,
+            CSV;
+        $this->upload($csv)->assertOk()->assertJsonPath('imported', 4);
+
+        $edits = [
+            '100.00' => ['tx_type' => 'transfer', 'category_id' => null],
+            '50.00' => ['tx_type' => 'credit', 'category_id' => $family->id],
+            '30.00' => ['tx_type' => 'debit', 'category_id' => $family->id],
+            '20.00' => ['tx_type' => 'transfer', 'category_id' => null],
+        ];
+        $rows = Transaction::all();
+        foreach ($rows as $row) {
+            $edit = $edits[$row->amount_ron];
+            $url = "/api/finance/transactions/{$row->uuid}";
+            $this->patchJson($url, $edit)->assertOk()
+                ->assertJsonPath('data.tx_type', $edit['tx_type'])
+                ->assertJsonPath('data.category_id', $edit['category_id'])
+                ->assertJsonPath('data.details', $row->details);
+        }
+
+        $this->upload($csv)->assertOk()->assertJsonPath('imported', 0)->assertJsonPath('duplicates', 4);
+        foreach ($rows as $row) {
+            $stored = $row->fresh();
+            $edit = $edits[$row->amount_ron];
+            $direction = in_array($row->amount_ron, ['100.00', '50.00'], true) ? 'incoming' : 'outgoing';
+            $this->assertSame($edit, $stored->only(['tx_type', 'category_id']));
+            $this->assertSame($direction, $stored->details['direction']);
+            $original = ['original_tx_id', 'amount', 'amount_ron', 'currency', 'details'];
+            $this->assertSame($row->only($original), $stored->only($original));
+            $this->assertTrue($row->transaction_date->equalTo($stored->transaction_date));
+        }
+
+        $this->getJson('/api/finance/statistics?month=2026-11')->assertOk()
+            ->assertJsonPath('summary.income', '0.00')
+            ->assertJsonPath('summary.incoming_family_transfers', '50.00')
+            ->assertJsonPath('summary.family_transfers', '30.00')
+            ->assertJsonPath('summary.living_expenses', '0.00')
+            ->assertJsonPath('summary.total_expenses', '0.00')
+            ->assertJsonPath('summary.total_outflow', '30.00')
+            ->assertJsonPath('summary.net_cash_flow', '20.00');
+
+        $internal = $rows->firstWhere('amount_ron', '100.00');
+        $this->patchJson("/api/finance/transactions/{$internal->uuid}", ['category_id' => $family->id])
+            ->assertUnprocessable()->assertJsonValidationErrors('tx_type');
+    }
+
+    public function test_ing_pos_corrections_and_manual_refunds_survive_reimport(): void
+    {
+        Sanctum::actingAs($this->user('owner'));
+        $category = FinanceCategory::create(['name' => 'Groceries', 'icon' => 'cart', 'color' => '#27806A']);
+        $merchant = FinanceMerchant::create(['name' => 'Market', 'category_id' => $category->id, 'aliases' => []]);
+        $csv = <<<'CSV'
+            ,Data,,,Detalii tranzactie,,,Debit,,Credit
+            10 noiembrie 2026,,,Cumparare POS corectie,,,,,"50,00",
+            ,,,Tranzactie la: Market Demo,,,,,,
+            ,,,Referinta: 0000000000000000000011,,,,,,
+            11 noiembrie 2026,,,Incasare via card,,,,,"24,00",
+            ,,,Referinta: 0000000000000000000012,,,,,,
+            12 noiembrie 2026,,,Cumparare POS corectie,,,"3,00",,,
+            ,,,Referinta: 0000000000000000000013,,,,,,
+            CSV;
+        $this->upload($csv)->assertOk()->assertJsonPath('imported', 3)->assertJsonPath('errors', []);
+        [$correction, $credit, $debit] = Transaction::orderBy('transaction_date')->get();
+        $this->assertSame('refund', $correction->tx_type);
+        $this->assertSame('Market Demo', $correction->to);
+        $this->assertSame('incoming', $correction->details['direction']);
+        $this->assertSame('credit', $credit->tx_type);
+        $this->assertSame('debit', $debit->tx_type);
+        $this->patchJson("/api/finance/transactions/{$debit->uuid}", ['tx_type' => 'refund'])
+            ->assertUnprocessable()->assertJsonValidationErrors('tx_type');
+
+        $this->patchJson("/api/finance/transactions/{$credit->uuid}", [
+            'tx_type' => 'refund', 'category_id' => $category->id, 'merchant_id' => $merchant->id,
+        ])->assertOk()->assertJsonPath('data.tx_type', 'refund')->assertJsonPath('data.details', $credit->details);
+        $this->upload($csv)->assertOk()->assertJsonPath('duplicates', 3)->assertJsonPath('imported', 0);
+
+        $stored = $credit->fresh();
+        $this->assertSame('refund', $stored->tx_type);
+        $this->assertSame($category->id, $stored->category_id);
+        $this->assertSame($merchant->id, $stored->merchant_id);
+        $this->assertTrue($credit->transaction_date->equalTo($stored->transaction_date));
+        $original = ['original_tx_id', 'amount', 'amount_ron', 'currency', 'details'];
+        $this->assertSame($credit->only($original), $stored->only($original));
+        $this->getJson('/api/finance/transactions?tx_type=refund')->assertOk()->assertJsonCount(2, 'data');
+
+        $this->patchJson("/api/finance/transactions/{$correction->uuid}", ['tx_type' => 'credit'])
+            ->assertOk()->assertJsonPath('data.tx_type', 'credit');
+        $this->upload($csv)->assertOk()->assertJsonPath('duplicates', 3)->assertJsonPath('imported', 0);
+        $this->assertSame('credit', $correction->fresh()->tx_type);
+    }
+
     private function upload(?string $csv = null, string $provider = 'ing', ?int $userId = null): TestResponse
     {
         return $this->post('/api/finance/import', [

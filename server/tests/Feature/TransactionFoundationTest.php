@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\ShoppingList;
 use App\Models\User;
 use App\Payments\Repositories\TransactionQueries;
 use App\Payments\Repositories\TransactionService;
@@ -45,6 +46,33 @@ class TransactionFoundationTest extends TestCase
         $this->assertSame('61.42', $response['amount_ron']);
         $this->assertSame('Destination wallet', $response['to']);
         $this->assertSame($details, $response['details']);
+    }
+
+    public function test_shopping_list_link_preserves_existing_rows_and_is_cleared_on_list_deletion(): void
+    {
+        $migration = require database_path('migrations/2026_12_12_000003_add_shopping_list_id_to_transactions_table.php');
+        $migration->down();
+
+        $user = $this->createUser('owner');
+        $list = ShoppingList::create(['created_by' => $user->id, 'name' => 'Groceries']);
+        $transaction = (new TransactionService)->saveTransaction($user, $this->row());
+
+        $migration->up();
+
+        $transaction->refresh();
+        $this->assertNull($transaction->shopping_list_id);
+        $this->assertSame('Groceries', $list->fresh()->name);
+        $transaction->shoppingList()->associate($list)->save();
+        $this->assertTrue($transaction->fresh()->shoppingList->is($list));
+        $this->assertSame([$transaction->uuid], $list->transactions()->get()->modelKeys());
+
+        $list->delete();
+
+        $this->assertDatabaseHas('transactions', [
+            'uuid' => $transaction->uuid,
+            'shopping_list_id' => null,
+            'original_tx_id' => $transaction->original_tx_id,
+        ]);
     }
 
     public function test_it_skips_repeated_imports_and_the_database_rejects_duplicate_rows(): void

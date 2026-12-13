@@ -18,15 +18,27 @@ vi.mock('@/services/api', () => ({
 const response: FinanceStatistics = {
   summary: {
     income: '2000.00',
+    salary_income: '0.00',
+    social_benefits_income: '0.00',
+    other_income: '0.00',
+    unclassified_income: '2000.00',
     living_expenses: '150.50',
     loan_repayments: '200.00',
+    regular_loan_repayments: '200.00',
+    early_loan_repayments: '0.00',
     taxes: '30.00',
     family_transfers: '20.00',
+    incoming_family_transfers: '0.00',
     bank_fees: '2.00',
     unclassified_expenses: '5.00',
+    unclassified_refunds: '0.00',
     total_expenses: '387.50',
     total_outflow: '407.50',
     net_cash_flow: '1592.50',
+    total_inflows: '2000.00',
+    monthly_surplus: '1592.50',
+    saving_capacity: '1592.50',
+    saving_capacity_percentage: '79.63',
   },
   previous_month: {} as FinanceStatistics['previous_month'],
   merchants: [],
@@ -97,6 +109,82 @@ describe('Finance Overview', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('scrolls between mounted Overview sections and tracks manual scrolling below the app header', async () => {
+    const page = document.createElement('div')
+    page.className = 'app-layout__page'
+    const header = document.createElement('header')
+    header.className = 'app-header'
+    page.append(header)
+    document.body.append(page)
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 74))
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const removeListener = vi.spyOn(window, 'removeEventListener')
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      observe = observe
+      disconnect = disconnect
+    })
+    const view = mount(FinanceView, {
+      attachTo: page,
+      global: { plugins: [session()], stubs: { teleport: true } },
+    })
+
+    try {
+      await flushPromises()
+      const nav = view.get<HTMLElement>('.finance-overview__section-nav')
+      const summary = view.get<HTMLElement>('#finance-overview-summary').element
+      const living = view.get<HTMLElement>('#finance-overview-living').element
+      vi.spyOn(nav.element, 'offsetHeight', 'get').mockReturnValue(44)
+      vi.spyOn(summary, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 183, 366, 400))
+      const livingBounds = vi.spyOn(living, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(0, 600, 366, 500))
+      const [financialButton, livingButton] = nav.findAll('button')
+      expect(nav.element.style.top).toBe('74px')
+      expect(observe).toHaveBeenCalledWith(header)
+      window.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      expect(financialButton!.attributes('aria-current')).toBe('location')
+
+      await livingButton!.trigger('click')
+      expect(scroll).toHaveBeenLastCalledWith({ top: 474, behavior: 'smooth' })
+      livingBounds.mockReturnValue(new DOMRect(0, 125, 366, 500))
+      window.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      expect(livingButton!.attributes('aria-current')).toBe('location')
+      expect(scroll).toHaveBeenCalledTimes(1)
+
+      await financialButton!.trigger('click')
+      expect(scroll).toHaveBeenLastCalledWith({ top: 57, behavior: 'smooth' })
+      livingBounds.mockReturnValue(new DOMRect(0, 400, 366, 500))
+      window.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      expect(financialButton!.attributes('aria-current')).toBe('location')
+      expect(scroll).toHaveBeenCalledTimes(2)
+      expect(view.get('#finance-overview-summary').element).toBe(summary)
+      expect(view.get('#finance-overview-living').element).toBe(living)
+      expect(api.get).toHaveBeenCalledExactlyOnceWith('/finance/statistics?month=2026-12')
+    } finally {
+      view.unmount()
+      page.remove()
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    }
+
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(removeListener).toHaveBeenCalledWith('scroll', expect.any(Function))
+  })
+
+  it('keeps the living expenses section reachable when there are no category totals', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ ...response, categories: [] })
+    const view = render()
+    await flushPromises()
+    expect(view.get('[aria-controls="finance-overview-living"]').text()).toBe('Cheltuieli de trai')
+    expect(view.get('#finance-overview-living').text()).toContain('Nu există cheltuieli de trai')
+    expect(view.find('.finance-overview__donut').exists()).toBe(false)
+    view.unmount()
+  })
+
   it('shows the living expenses total inside the donut and keeps the arcs selectable', async () => {
     const view = render()
     await flushPromises()
@@ -124,8 +212,8 @@ describe('Finance Overview', () => {
     await flushPromises()
     expect(view.get('.finance__tabs button[aria-pressed=true]').text()).toBe('Overview')
     expect(api.get).toHaveBeenCalledExactlyOnceWith('/finance/statistics?month=2026-12')
-    expect(view.get('.finance-overview__primary').text()).toContain('150,50 RON')
-    expect(view.get('.finance-overview__totals').text()).toContain('Flux net de numerar')
+    expect(view.get('[data-metric="living_expenses"]').text()).toContain('150,50 RON')
+    expect(view.get('.finance-overview__cash-flow').text()).toContain('Surplus lunar')
     expect(view.get('.finance-overview__quality').text()).toContain('Debite neclasificate: 2')
     expect(view.get('.finance-overview__quality').text()).toContain(
       'Tranzacții fără conversie în RON: 1',
@@ -140,7 +228,7 @@ describe('Finance Overview', () => {
     await flushPromises()
     expect(view.get('.finance__tabs button[aria-pressed=true]').text()).toBe('Transactions')
     expect(api.get).toHaveBeenLastCalledWith(
-      '/finance/transactions?start_date=2026-12-01&end_date=2026-12-31&page=1&tx_type=debit&category_id=2&show_fees=0',
+      '/finance/transactions?start_date=2026-12-01&end_date=2026-12-31&page=1&category_id=2&summary_metric=category_expenses&show_fees=0',
       expect.anything(),
     )
     await view.get('.finance__category-filter').trigger('click')
@@ -195,7 +283,9 @@ describe('Finance Overview', () => {
 
       const view = render()
       await flushPromises()
-      const comparison = view.find('.finance-overview__primary-comparison')
+      const comparison = view
+        .get('[data-metric="living_expenses"]')
+        .find('.finance-overview__primary-comparison')
       if (direction && label) {
         expect(comparison.get(`.finance-overview__change--${direction}`).text()).toMatch(label)
         expect(comparison.get('small').text()).toBe('vs. luna trecută')
@@ -206,6 +296,108 @@ describe('Finance Overview', () => {
       view.unmount()
     },
   )
+
+  it('shows only nonzero income rows and compares registered income with the previous month', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response,
+      summary: {
+        ...response.summary,
+        salary_income: '1500.00',
+        social_benefits_income: '500.00',
+        unclassified_income: '0.00',
+      },
+      previous_month: { ...response.summary, income: '1600.00' },
+    })
+    const view = render()
+    await flushPromises()
+
+    const card = view.get('.finance-overview__income')
+    expect(card.get('[data-metric="income"] strong').text()).toMatch(/2[.\s]000,00 RON/)
+    expect(card.get('.finance-overview__primary-comparison').text()).toMatch(/↑\s*\+25,00%/)
+    expect(card.get('[data-metric="salary_income"]').text()).toContain('Salariu')
+    expect(card.get('[data-metric="social_benefits_income"]').text()).toContain('Ajutoare și alocații')
+    expect(card.find('[data-metric="other_income"]').exists()).toBe(false)
+    expect(card.find('[data-metric="unclassified_income"]').exists()).toBe(false)
+    expect(api.get).toHaveBeenCalledTimes(1)
+    view.unmount()
+  })
+
+  it('separates incoming family transfers, negative surplus and saving capacity', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response,
+      summary: {
+        ...response.summary,
+        income: '200.00',
+        unclassified_income: '200.00',
+        incoming_family_transfers: '100.00',
+        total_inflows: '300.00',
+        total_outflow: '350.00',
+        early_loan_repayments: '70.00',
+        monthly_surplus: '-50.00',
+        saving_capacity: '20.00',
+        saving_capacity_percentage: '10.00',
+      },
+    })
+    const view = render()
+    await flushPromises()
+
+    const cash = view.get('.finance-overview__cash-flow')
+    expect(cash.get('[data-metric="incoming_family_transfers"] strong').text()).toBe('100,00 RON')
+    expect(cash.text()).toContain('Total intrări300,00 RON')
+    expect(cash.get('[data-metric="total_outflow"] strong').text()).toBe('350,00 RON')
+    expect(cash.get('.finance-overview__surplus.finance-overview__negative').text()).toBe('−50,00 RON')
+    expect(cash.get('.finance-overview__saving strong').text()).toBe('20,00 RON')
+    expect(cash.get('.finance-overview__saving').text()).toContain('înainte de rambursările anticipate')
+    expect(cash.get('.finance-overview__saving').text()).toContain('10,00% din venitul înregistrat')
+    expect(api.get).toHaveBeenCalledTimes(1)
+    view.unmount()
+  })
+
+  it('hides redundant inflows and an unavailable saving capacity percentage', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response,
+      summary: { ...response.summary, saving_capacity_percentage: null },
+    })
+    const view = render()
+    await flushPromises()
+
+    const cash = view.get('.finance-overview__cash-flow')
+    expect(cash.find('[data-metric="incoming_family_transfers"]').exists()).toBe(false)
+    expect(cash.text()).not.toContain('Total intrări')
+    expect(cash.get('.finance-overview__surplus.finance-overview__positive').text()).toMatch(/^\+/)
+    expect(cash.get('.finance-overview__saving').text()).not.toContain('%')
+    expect(view.find('.finance-overview__income .finance-overview__primary-comparison').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('shows unclassified refund drill-down and negative net expenses in both views', async () => {
+    const summary = { ...response.summary, living_expenses: '-15.25', unclassified_refunds: '20.00' }
+    const category = {
+      ...response.categories[0]!, amount_ron: '-15.25', transaction_count: 1,
+      previous_month_amount_ron: '-5.00', percentage_change: '-205.00',
+    }
+    vi.mocked(api.get).mockResolvedValueOnce({
+      ...response, summary, categories: [category],
+      monthly_trend: [{ month: '2026-12', summary, categories: [category] }],
+    })
+    const view = render()
+    await flushPromises()
+    expect(view.get('[data-metric="living_expenses"]').text()).toContain('−15,25 RON')
+    expect(view.get('.finance-overview__category').text()).toContain('−5,00 RON')
+    expect(view.find('.finance-overview__donut').exists()).toBe(false)
+    await view.get('[data-metric="unclassified_refunds"]').trigger('click')
+    await flushPromises()
+    expect(api.get).toHaveBeenLastCalledWith(expect.stringContaining('summary_metric=unclassified_refunds'), expect.anything())
+
+    await view.get('.finance__tabs button:nth-child(3)').trigger('click')
+    await flushPromises()
+    expect(view.get('.finance-statistics__amount').text()).toMatch(/−15,25\s*RON/)
+    expect(view.find('.finance-statistics__bar--negative').exists()).toBe(true)
+    expect(view.get('.finance-comparison__row').text()).toMatch(/−15,25\s*RON/)
+    expect(view.get('.finance-comparison__row').text()).toMatch(/−5,00\s*RON/)
+    expect(vi.mocked(api.get).mock.calls.filter(([path]) => path.startsWith('/finance/statistics'))).toHaveLength(1)
+    view.unmount()
+  })
 
   it('reuses results across tabs, month navigation, and remounts', async () => {
     const pinia = session()
@@ -228,15 +420,27 @@ describe('Finance Overview', () => {
   it('filters the cached trend and averages completed months with data, including recorded zeroes', async () => {
     const empty: FinanceStatistics['summary'] = {
       income: '0.00',
+      salary_income: '0.00',
+      social_benefits_income: '0.00',
+      other_income: '0.00',
+      unclassified_income: '0.00',
       living_expenses: '0.00',
       loan_repayments: '0.00',
+      regular_loan_repayments: '0.00',
+      early_loan_repayments: '0.00',
       taxes: '0.00',
       family_transfers: '0.00',
+      incoming_family_transfers: '0.00',
       bank_fees: '0.00',
       unclassified_expenses: '0.00',
+      unclassified_refunds: '0.00',
       total_expenses: '0.00',
       total_outflow: '0.00',
       net_cash_flow: '0.00',
+      total_inflows: '0.00',
+      monthly_surplus: '0.00',
+      saving_capacity: '0.00',
+      saving_capacity_percentage: null,
     }
     const months = Array.from(
       { length: 12 },
@@ -561,21 +765,21 @@ describe('Finance Overview', () => {
     const november = 'start_date=2026-11-01&end_date=2026-11-30&page=1'
     await drill(
       '.finance-statistics__chart li:nth-child(2) button',
-      november + '&tx_type=debit&category_id=2&show_fees=0',
+      november + '&category_id=2&summary_metric=category_expenses&show_fees=0',
     )
     expect(view.get('.finance__category-filter').text()).toContain('Supermarket')
     await view.get<HTMLSelectElement>('[aria-label="Furnizor"]').setValue('nexo')
     await statsTab.trigger('click')
     await flushPromises()
     expect(view.get('.finance-statistics__periods [aria-pressed="true"]').text()).toBe('3L')
-    await drill('.finance-merchants__row button', november + '&merchant_id=7&show_fees=1')
+    await drill('.finance-merchants__row button', november + '&merchant_id=7&summary_metric=merchant_expenses&show_fees=1')
     expect(view.get('.finance__merchant-filter').text()).toContain('Market Mare')
     expect(view.find('.finance__category-filter').exists()).toBe(false)
 
     await statsTab.trigger('click')
     await drill(
       '.finance-comparison__row:first-child button',
-      november + '&tx_type=debit&category_id=3&show_fees=0',
+      november + '&category_id=3&summary_metric=category_expenses&show_fees=0',
     )
     expect(view.get('.finance__category-filter').text()).toContain('Transport')
     expect(view.find('.finance__merchant-filter').exists()).toBe(false)
@@ -584,38 +788,56 @@ describe('Finance Overview', () => {
     await category.setValue(category.get('option').element.value)
     await drill(
       '.finance-statistics__chart li:first-child button',
-      'start_date=2026-10-01&end_date=2026-10-31&page=1&show_fees=0',
+      'start_date=2026-10-01&end_date=2026-10-31&page=1&summary_metric=living_expenses&show_fees=0',
     )
     expect(view.find('.finance__category-filter').exists()).toBe(false)
     view.unmount()
   })
 
   it('drills down from each Overview KPI with the selected month and one transaction request', async () => {
+    vi.mocked(api.get).mockImplementation(async (path) =>
+      path.startsWith('/finance/statistics?')
+        ? {
+            ...response,
+            summary: {
+              ...response.summary,
+              salary_income: '1000.00',
+              social_benefits_income: '250.00',
+              other_income: '200.00',
+              unclassified_income: '550.00',
+              incoming_family_transfers: '20.00',
+              total_inflows: '2020.00',
+            },
+          }
+        : list,
+    )
     const view = render()
     await flushPromises()
     await view.get('[aria-label="Luna anterioară"]').trigger('click')
     await flushPromises()
     const overviewTab = view.get('.finance__tabs button:first-child')
     const metrics = [
-      'living_expenses',
       'income',
-      'loan_repayments',
-      'taxes',
+      'salary_income',
+      'social_benefits_income',
+      'other_income',
+      'unclassified_income',
+      'living_expenses',
+      'regular_loan_repayments',
       'family_transfers',
+      'taxes',
       'bank_fees',
+      'early_loan_repayments',
       'unclassified_expenses',
+      'incoming_family_transfers',
       'total_expenses',
       'total_outflow',
     ]
-    const selector = 'button.finance-overview__primary, .finance-overview__totals button'
-    expect(view.get('.finance-overview__totals > div:last-child dt').text()).toBe(
-      'Flux net de numerar',
-    )
-    expect(view.findAll(selector)).toHaveLength(metrics.length)
+    expect(view.findAll('.finance-overview button[data-metric]')).toHaveLength(metrics.length)
 
-    for (const [index, metric] of metrics.entries()) {
+    for (const metric of metrics) {
       const before = vi.mocked(api.get).mock.calls.length
-      const button = view.findAll(selector)[index]!
+      const button = view.get(`button[data-metric="${metric}"]`)
       expect(button.get('.finance-overview__chevron').attributes('aria-hidden')).toBe('true')
       await button.trigger('click')
       await flushPromises()

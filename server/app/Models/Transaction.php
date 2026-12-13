@@ -28,6 +28,7 @@ class Transaction extends Model
         'details',
         'merchant_id',
         'category_id',
+        'classification_source',
     ];
 
     protected $casts = [
@@ -52,5 +53,10 @@ class Transaction extends Model
     public function category(): BelongsTo
     {
         return $this->belongsTo(FinanceCategory::class, 'category_id');
+    }
+
+    public function shoppingList(): BelongsTo
+    {
+        return $this->belongsTo(ShoppingList::class);
     }
 }

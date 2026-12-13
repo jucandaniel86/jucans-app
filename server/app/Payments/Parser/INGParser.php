@@ -248,7 +248,7 @@
 			$merchant = $fields['comerciant'] ?? null;
 			$location = $fields['locatie'] ?? null;
 			$typeLabel = $this->label($type);
-			$isCardPayment = in_array($typeLabel, ['cumparare pos', 'plati cu cardul de tip transfer fonduri'], true);
+			$isCardPayment = in_array($typeLabel, ['cumparare pos', 'cumparare pos corectie', 'plati cu cardul de tip transfer fonduri'], true);
 			$terminal = $identityTerminal ?? ($isCardPayment ? ($fields['tranzactie la'] ?? null) : null);
 			if ($isCardPayment && $terminal !== null
 				&& preg_match_all('/\s[A-Z]{2}(?=\s)/', $terminal, $markers, PREG_OFFSET_CAPTURE) === 1) {
@@ -301,6 +301,8 @@
 					'destination_account' => $destination,
 					'sender' => $fields['ordonator'] ?? null,
 					'recipient' => $fields['beneficiar'] ?? null,
+					'counterparty_phone' => $fields[$outgoing ? 'telefon beneficiar' : 'telefon ordonator']
+						?? $fields['numar de telefon'] ?? $fields['numar telefon'] ?? $fields['telefon'] ?? null,
 				], fn($value) => $value !== null),
 			];
 		}
@@ -355,6 +357,7 @@
 		private function transactionType(string $label, bool $outgoing): string
 		{
 			return match (true) {
+				!$outgoing && $label === 'cumparare pos corectie' => 'refund',
 				str_starts_with($label, 'schimb valutar') => 'exchange',
 				str_starts_with($label, 'retragere numerar'),
 					preg_match('/\btransfer (?:intre |in |din |catre )?contur(?:i|ile) proprii\b/', $label) === 1 => 'transfer',

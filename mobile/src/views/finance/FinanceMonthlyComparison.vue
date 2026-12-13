@@ -24,7 +24,7 @@ const previousDate = computed(
 )
 
 function parseAmount(amount: string | null | undefined) {
-  return amount != null && /^\d+(?:\.\d{1,2})?$/.test(amount) ? toCents(amount) : null
+  return amount != null && /^-?\d+(?:\.\d{1,2})?$/.test(amount) ? toCents(amount) : null
 }
 
 const rows = computed(() => {
@@ -38,10 +38,10 @@ const rows = computed(() => {
   const hasPrevious = Boolean(
     prior?.categories?.some(({ transaction_count }) => transaction_count > 0) ||
     Object.values(prior?.summary ?? previous_month ?? {}).some(
-      (amount) => (parseAmount(amount) ?? 0n) > 0n,
+      (amount) => (parseAmount(amount) ?? 0n) !== 0n,
     ) ||
     categories.some(
-      ({ previous_month_amount_ron }) => (parseAmount(previous_month_amount_ron) ?? 0n) > 0n,
+      ({ previous_month_amount_ron }) => (parseAmount(previous_month_amount_ron) ?? 0n) !== 0n,
     ),
   )
   const transactions = Object.values(data_quality.transactions_by_provider).reduce(
@@ -52,7 +52,7 @@ const rows = computed(() => {
     (sum, group) => sum + group.transaction_count,
     0,
   )
-  const hasCurrent = transactions > missing || (parseAmount(summary.living_expenses) ?? 0n) > 0n
+  const hasCurrent = transactions > missing || (parseAmount(summary.living_expenses) ?? 0n) !== 0n
 
   return categories
     .filter(({ expense_group }) => expense_group === 'living')
@@ -84,7 +84,7 @@ const rows = computed(() => {
 const maximum = computed(() =>
   Math.max(
     0,
-    ...rows.value.flatMap(({ amounts }) => amounts.map(({ cents }) => Number(cents ?? 0n))),
+    ...rows.value.flatMap(({ amounts }) => amounts.map(({ cents }) => Math.abs(Number(cents ?? 0n)))),
   ),
 )
 </script>
@@ -121,8 +121,8 @@ const maximum = computed(() =>
                 <span
                   v-if="amount.cents !== null"
                   class="finance-comparison__bar"
-                  :class="{ 'finance-comparison__bar--current': amount.current }"
-                  :style="{ width: `${maximum ? (Number(amount.cents) / maximum) * 100 : 0}%` }"
+                  :class="{ 'finance-comparison__bar--current': amount.current, 'finance-comparison__bar--negative': amount.cents < 0n }"
+                  :style="{ width: `${maximum ? (Math.abs(Number(amount.cents)) / maximum) * 100 : 0}%` }"
                 />
               </span>
               <span>{{ amount.cents === null ? 'Fără date' : formatRon(amount.cents) }}</span>
@@ -251,5 +251,10 @@ const maximum = computed(() =>
 
 .finance-comparison__bar--current {
   background: var(--finance-accent);
+}
+
+.finance-comparison__bar--negative {
+  border: 1px solid var(--finance-credit);
+  background: transparent;
 }
 </style>

@@ -1,7 +1,8 @@
 import { api } from '@/services/api'
 
 export type TransactionProvider = 'ing' | 'nexo'
-export type TransactionType = 'debit' | 'credit' | 'exchange' | 'transfer' | 'fee'
+export type TransactionType = 'debit' | 'credit' | 'exchange' | 'transfer' | 'fee' | 'refund'
+export type TransactionDirection = 'incoming' | 'outgoing'
 export type ExpenseGroup = 'living' | 'loan' | 'tax' | 'family' | 'fee'
 
 export interface FinanceCategory {
@@ -10,6 +11,7 @@ export interface FinanceCategory {
   icon: string
   color: string
   expense_group?: ExpenseGroup
+  is_income?: boolean
 }
 
 export interface FinanceMerchant {
@@ -23,6 +25,12 @@ export interface FinanceMerchant {
 export interface FinanceCatalog {
   categories: FinanceCategory[]
   merchants: FinanceMerchant[]
+}
+
+export interface FinanceShoppingList {
+  id: number
+  name: string | null
+  closed_at: string | null
 }
 
 export interface FinanceTransaction {
@@ -40,13 +48,16 @@ export interface FinanceTransaction {
   category_id?: number | null
   merchant?: FinanceMerchant | null
   category?: FinanceCategory | null
+  shopping_list_id?: number | null
+  shopping_list?: FinanceShoppingList | null
   details: {
     merchant?: string
     recipient?: string
     sender?: string
     original_type?: string
     description?: string
-    direction?: 'outgoing' | 'incoming'
+    direction?: TransactionDirection
+    counterparty_phone?: string
     exchange?: { source: string; effective_date?: string; estimated?: boolean }
     authorization_number?: string
     authorization_date?: string
@@ -72,6 +83,124 @@ export interface TransactionEdit {
   notes?: string | null
   merchant_id?: number | null
   category_id?: number | null
+  shopping_list_id?: number | null
+}
+
+export interface FinanceClassificationRule {
+  provider: TransactionProvider
+  direction: TransactionDirection
+  counterparty: string
+  tx_type: TransactionType
+  category_id: number | null
+}
+
+interface FinanceClassificationTotal {
+  provider: TransactionProvider
+  direction: TransactionDirection
+  tx_type: TransactionType
+  category_id: number | null
+  currency: string
+  count: number
+  amount: string
+  amount_ron: string | null
+  missing_amount_ron: number
+}
+
+interface FinanceClassificationResult {
+  matched: number
+  updated: number
+  conflicts: number
+  legacy_needs_review: number
+  totals: FinanceClassificationTotal[]
+}
+
+interface FinanceRulePreviewClassification {
+  tx_type: TransactionType
+  category_id: number | null
+  category_name: string | null
+}
+
+export interface FinanceRulePreviewCandidate {
+  uuid: string
+  transaction_date: string
+  counterparty: string
+  provider: TransactionProvider
+  direction: TransactionDirection
+  amount: string
+  currency: string
+  current: FinanceRulePreviewClassification
+  proposed: FinanceRulePreviewClassification
+  legacy: boolean
+  selected: boolean
+}
+
+export interface FinanceRulePreviewGroup {
+  id: number
+  provider: TransactionProvider
+  direction: TransactionDirection
+  counterparty: string
+  proposed: FinanceRulePreviewClassification
+  count: number
+  selected_count: number
+  totals: FinanceClassificationTotal[]
+}
+
+export interface FinanceClassificationPreview extends FinanceClassificationResult {
+  preview_token: string
+  selected_amounts: { currency: string; amount: string }[]
+  groups: FinanceRulePreviewGroup[]
+  candidates: {
+    rule_id: number | null
+    page: number
+    per_page: number
+    total: number
+    data: FinanceRulePreviewCandidate[]
+  }
+}
+
+export interface FinanceRulePreviewSelection {
+  rule_ids: number[]
+  include_uuids: string[]
+  exclude_uuids: string[]
+}
+
+const classificationRulesPath = '/finance/classification-rules'
+
+export async function listFinanceClassificationRules(signal: AbortSignal) {
+  const rules: FinanceClassificationRule[] = []
+  for (let page = 1; ; page++) {
+    const result = await api.get<{ data: FinanceClassificationRule[]; last_page: number }>(
+      `${classificationRulesPath}?page=${page}`,
+      { signal },
+    )
+    rules.push(...result.data)
+    if (page >= result.last_page) return rules
+  }
+}
+
+export function createFinanceClassificationRule(rule: FinanceClassificationRule, signal: AbortSignal) {
+  return api.post(`${classificationRulesPath}`, rule, { signal })
+}
+
+export function previewFinanceClassification(
+  selection: FinanceRulePreviewSelection,
+  signal: AbortSignal,
+  page: number,
+  ruleId: number | null,
+) {
+  return api.post<FinanceClassificationPreview>(
+    `${classificationRulesPath}/retroactive`,
+    { selection, page, ...(ruleId === null ? {} : { rule_id: ruleId }) },
+    { signal },
+  )
+}
+
+export function applyFinanceClassification(previewToken: string, selection: FinanceRulePreviewSelection) {
+  return api.post<FinanceClassificationResult>(`${classificationRulesPath}/retroactive`, {
+    dry_run: false,
+    preview_token: previewToken,
+    selection,
+  })
 }
 
 interface TransactionFilters {
@@ -80,7 +209,7 @@ interface TransactionFilters {
   showFees: boolean
   categoryId?: number
   merchantId?: number
-  summaryMetric?: FinanceSummaryMetric
+  summaryMetric?: FinanceSummaryMetric | 'category_expenses' | 'merchant_expenses'
 }
 
 interface TransactionPage {
@@ -103,18 +232,33 @@ export interface ImportSummary {
 
 export interface FinanceStatisticsSummary {
   income: string
+  salary_income: string
+  social_benefits_income: string
+  other_income: string
+  unclassified_income: string
+  incoming_family_transfers: string
   living_expenses: string
   loan_repayments: string
+  regular_loan_repayments: string
+  early_loan_repayments: string
   taxes: string
   family_transfers: string
   bank_fees: string
   unclassified_expenses: string
+  unclassified_refunds: string
   total_expenses: string
   total_outflow: string
   net_cash_flow: string
+  total_inflows: string
+  monthly_surplus: string
+  saving_capacity: string
+  saving_capacity_percentage: string | null
 }
 
-export type FinanceSummaryMetric = Exclude<keyof FinanceStatisticsSummary, 'net_cash_flow'>
+export type FinanceSummaryMetric = Exclude<
+  keyof FinanceStatisticsSummary,
+  'net_cash_flow' | 'total_inflows' | 'monthly_surplus' | 'saving_capacity' | 'saving_capacity_percentage'
+>
 
 export interface FinanceStatisticsCategory extends FinanceCategory {
   expense_group: ExpenseGroup
@@ -184,6 +328,17 @@ export function listTransactions(
 export async function getTransaction(uuid: string, signal: AbortSignal) {
   return (await api.get<{ data: FinanceTransaction }>(`/finance/transactions/${uuid}`, { signal }))
     .data
+}
+
+export function getTransactionShoppingListSuggestions(
+  uuid: string,
+  page: number,
+  signal: AbortSignal,
+) {
+  return api.get<{ data: FinanceShoppingList[]; links: { next: string | null } }>(
+    `/finance/transactions/${uuid}/shopping-list-suggestions?page=${page}`,
+    { signal },
+  )
 }
 
 export async function updateTransaction(uuid: string, data: TransactionEdit) {

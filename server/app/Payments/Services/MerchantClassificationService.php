@@ -40,7 +40,8 @@ class MerchantClassificationService
 
     public function classifyExisting(User $user): array
     {
-        $unclassified = Transaction::query()->whereBelongsTo($user)->whereNull('merchant_id')->whereNull('category_id');
+        $unclassified = Transaction::query()->whereBelongsTo($user)->whereNull('merchant_id')->whereNull('category_id')
+            ->where(fn ($query) => $query->whereNull('classification_source')->orWhere('classification_source', 'import'));
         $classified = 0;
         (clone $unclassified)->select(['uuid', 'to', 'details'])->chunkById(200, function ($rows) use ($unclassified, &$classified) {
             $groups = [];

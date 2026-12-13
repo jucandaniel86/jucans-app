@@ -44,12 +44,21 @@ class FinanceStatisticsService
 
     private function summarizeMonth(Collection $rows): array
     {
-        $summary = array_fill_keys(['income', ...array_values(TransactionQueries::EXPENSE_FIELDS), 'unclassified_expenses'], BigDecimal::zero());
+        $summary = array_fill_keys([
+            'income', ...TransactionQueries::INCOME_FIELDS, 'incoming_family_transfers',
+            ...array_values(TransactionQueries::EXPENSE_FIELDS),
+            'unclassified_expenses', ...TransactionQueries::LOAN_FIELDS, 'unclassified_refunds',
+        ], BigDecimal::zero());
         $categories = [];
 
         foreach ($rows as $row) {
             $amount = $this->money($row->amount_ron);
             $field = $row->summary_field;
+            if ($field === 'unclassified_refunds') {
+                $summary[$field] = $summary[$field]->minus($amount);
+
+                continue;
+            }
             $summary[$field] = $summary[$field]->plus($amount);
 
             // A fee in a non-fee category stays in the fee summary without inflating that category.
@@ -71,16 +80,30 @@ class FinanceStatisticsService
             $categories[$row->id] = $category;
         }
 
+        $summary['income'] = array_reduce(
+            TransactionQueries::INCOME_FIELDS,
+            fn (BigDecimal $total, string $field) => $total->plus($summary[$field]),
+            BigDecimal::zero(),
+        );
+        $summary['loan_repayments'] = $summary['regular_loan_repayments']->plus($summary['early_loan_repayments']);
         $summary['total_expenses'] = array_reduce(
             TransactionQueries::TOTAL_EXPENSE_FIELDS,
             fn (BigDecimal $total, string $field) => $total->plus($summary[$field]),
             BigDecimal::zero(),
         );
         $summary['total_outflow'] = $summary['total_expenses']->plus($summary['family_transfers']);
-        $summary['net_cash_flow'] = $summary['income']->minus($summary['total_outflow']);
+        $summary['total_inflows'] = $summary['income']->plus($summary['incoming_family_transfers'])
+            ->plus($summary['unclassified_refunds']);
+        $summary['monthly_surplus'] = $summary['total_inflows']->minus($summary['total_outflow']);
+        $summary['net_cash_flow'] = $summary['monthly_surplus'];
+        $summary['saving_capacity'] = $summary['monthly_surplus']->plus($summary['early_loan_repayments']);
+        $savingCapacityPercentage = $summary['income']->isZero()
+            ? null
+            : $this->percent($summary['saving_capacity'], $summary['income']);
 
         return [
-            'summary' => array_map(fn (BigDecimal $value) => (string) $value->toScale(2), $summary),
+            'summary' => array_map(fn (BigDecimal $value) => (string) $value->toScale(2), $summary)
+                + ['saving_capacity_percentage' => $savingCapacityPercentage],
             'categories' => $this->sortByAmount($categories),
         ];
     }
@@ -99,7 +122,7 @@ class FinanceStatisticsService
             $category['transaction_count'] = $currentCategories[$id]['transaction_count'] ?? 0;
             $category['percentage_within_group'] = $groupTotal->isZero() ? '0.00' : $this->percent($amount, $groupTotal);
             $category['previous_month_amount_ron'] = (string) $previous;
-            $category['percentage_change'] = $previous->isZero() ? null : $this->percent($amount->minus($previous), $previous);
+            $category['percentage_change'] = $previous->isZero() ? null : $this->percent($amount->minus($previous), $previous->abs());
             $categories[] = $category;
         }
 

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Api;
 
+use App\Models\FinanceCategory;
 use App\Models\Transaction;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -61,6 +62,50 @@ class NexoImportApiTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_manually_valued_btc_salary_counts_as_income_and_survives_reimport(): void
+    {
+        Http::fake();
+        Sanctum::actingAs(User::create(['username' => 'salary-owner', 'pin' => '1234']));
+        $catalog = $this->getJson('/api/finance/catalog')->assertOk()->json('categories');
+        $this->assertEqualsCanonicalizing(['Salary', 'Social Benefits', 'Other Income'], array_column(
+            array_filter($catalog, fn ($category) => $category['is_income']), 'name',
+        ));
+        $salary = FinanceCategory::where('name', 'Salary')->firstOrFail();
+        $csv = <<<'CSV'
+            Transaction,Type,Input Currency,Input Amount,Output Currency,Output Amount,USD Equivalent,Fee,Fee Currency,Details,Date / Time (UTC)
+            DEMO-SALARY,Top up Crypto,BTC,0.03812345,BTC,0.03812345,$3000,-,-,approved / Example deposit,2026-10-10 14:25:30
+            CSV;
+        $this->upload($csv)->assertOk()->assertJsonPath('imported', 1)->assertJsonCount(1, 'missing_conversions');
+        $row = Transaction::query()->sole();
+        $original = $row->details;
+        $url = '/api/finance/transactions/'.$row->uuid;
+        $this->assertSame('transfer', $row->tx_type);
+        $this->assertNull($row->category_id);
+        $this->assertNull($row->amount_ron);
+        $this->getJson('/api/finance/statistics?month=2026-10')->assertOk()->assertJsonPath('summary.income', '0.00');
+
+        $this->patchJson($url, ['category_id' => $salary->id])->assertUnprocessable()
+            ->assertJsonValidationErrors('category_id');
+        $this->patchJson($url, ['tx_type' => 'credit', 'category_id' => $salary->id, 'amount_ron' => '13420.55'])
+            ->assertOk()->assertJsonPath('data.category.name', 'Salary')
+            ->assertJsonPath('data.category.is_income', true)
+            ->assertJsonPath('data.amount_ron', '13420.55');
+        $this->patchJson($url, ['tx_type' => 'debit'])->assertUnprocessable()
+            ->assertJsonValidationErrors('category_id');
+
+        $this->upload($csv)->assertOk()->assertJsonPath('imported', 0)->assertJsonPath('duplicates', 1)
+            ->assertJsonPath('missing_conversions', []);
+        $this->assertDatabaseCount('transactions', 1);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.tx_type', 'credit')
+            ->assertJsonPath('data.category_id', $salary->id)->assertJsonPath('data.amount_ron', '13420.55')
+            ->assertJsonPath('data.amount', '0.03812345')->assertJsonPath('data.currency', 'BTC')
+            ->assertJsonPath('data.provider', 'nexo')->assertJsonPath('data.original_tx_id', 'DEMO-SALARY')
+            ->assertJsonPath('data.transaction_date', '2026-10-10T14:25:30.000000Z')
+            ->assertJsonPath('data.details', $original)->assertJsonPath('data.exchange_rate', null);
+        $this->getJson('/api/finance/statistics?month=2026-10')->assertOk()->assertJsonPath('summary.income', '13420.55');
+        Http::assertNothingSent();
+    }
+
     public function test_reimport_keeps_a_deleted_row_excluded(): void
     {
         Http::fake(['https://api.frankfurter.dev/v2/providers/ecb/rates.csv*' => Http::response('Unavailable', 503)]);
@@ -92,9 +137,9 @@ class NexoImportApiTest extends TestCase
         Http::assertSentCount(1);
     }
 
-    private function upload(): TestResponse
+    private function upload(?string $csv = null): TestResponse
     {
-        $file = UploadedFile::fake()->createWithContent('nexo.csv', file_get_contents(__DIR__.'/../../Fixtures/Payments/nexo-statement.csv'));
+        $file = UploadedFile::fake()->createWithContent('nexo.csv', $csv ?? file_get_contents(__DIR__.'/../../Fixtures/Payments/nexo-statement.csv'));
 
         return $this->post('/api/finance/import', ['provider' => 'nexo', 'file' => $file], ['Accept' => 'application/json']);
     }

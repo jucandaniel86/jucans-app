@@ -7,13 +7,16 @@ import { useNotificationStore } from '@/stores/notifications'
 import FinanceOverview from './FinanceOverview.vue'
 import FinanceStatistics from './FinanceStatistics.vue'
 import FinanceTransactionDetails from './FinanceTransactionDetails.vue'
+import FinanceRuleHistoryPreview from './FinanceRuleHistoryPreview.vue'
 import { categoryIcons } from './categoryIcons'
 import {
   classifyTransactions,
+  createFinanceClassificationRule,
   deleteTransaction,
   getFinanceCatalog,
   getTransaction,
   importTransactions,
+  listFinanceClassificationRules,
   listTransactions,
   updateTransaction,
   type FinanceTransaction,
@@ -40,6 +43,8 @@ const statisticsOpened = ref(false)
 const categoryFilter = ref<Pick<FinanceStatisticsCategory, 'id' | 'name'> | null>(null)
 const merchantFilter = ref<Pick<FinanceStatisticsMerchant, 'id' | 'name'> | null>(null)
 const summaryFilter = ref<{ key: FinanceSummaryMetric; name: string } | null>(null)
+const transactionMetric = computed(() => summaryFilter.value?.key ??
+  (categoryFilter.value ? 'category_expenses' : merchantFilter.value ? 'merchant_expenses' : undefined))
 const statistics = useFinanceStatisticsStore()
 const transactions = ref<FinanceTransaction[]>([])
 const transactionsReady = ref(false)
@@ -64,7 +69,7 @@ const providerInput = ref<HTMLSelectElement>()
 const notifications = useNotificationStore()
 
 const activeRow = ref<FinanceTransaction | null>(null)
-const dialog = ref<'finance-menu' | 'menu' | 'details' | 'edit' | null>(null)
+const dialog = ref<'finance-menu' | 'menu' | 'details' | 'edit' | 'rule-history' | null>(null)
 const actionError = ref('')
 const loadingDetails = ref(false)
 const saving = ref(false)
@@ -72,6 +77,13 @@ const classifying = ref(false)
 const catalog = ref<FinanceCatalog>()
 const loadingCatalog = ref(false)
 const catalogError = ref('')
+const createRule = ref(false)
+const includeHistory = ref(false)
+const ruleSource = ref<ReturnType<typeof originalRuleSource>>(null)
+const changedEditMonths = new Set<string>()
+let editNeedsRelisting = false
+let editClassificationRecorded = false
+let ruleRequest: AbortController | undefined
 const draft = ref({
   to: '',
   tx_type: 'debit' as TransactionType,
@@ -87,6 +99,7 @@ let menuTrigger: HTMLButtonElement | null = null
 const dialogTitle = computed(() => {
   if (dialog.value === 'details') return 'Detalii tranzacție'
   if (dialog.value === 'edit') return 'Editează tranzacția'
+  if (dialog.value === 'rule-history') return 'Previzualizare tranzacții istorice'
   if (dialog.value === 'finance-menu') return 'Opțiuni Finance'
   return 'Acțiuni tranzacție'
 })
@@ -106,6 +119,7 @@ const numberFormat = new Intl.NumberFormat('ro-RO')
 const typeLabels = {
   debit: 'Plată',
   credit: 'Încasare',
+  refund: 'Retur',
   transfer: 'Transfer',
   exchange: 'Schimb valutar',
   fee: 'Comision',
@@ -113,6 +127,7 @@ const typeLabels = {
 const typeIcons: Record<TransactionType, string> = {
   debit: 'M3 5h18v14H3zM3 10h18m-14 5h3',
   credit: 'M12 4v13m-5-5 5 5 5-5M4 20h16',
+  refund: 'M8 5 4 9l4 4M4 9h11a5 5 0 0 1 0 10h-3',
   transfer: 'M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4',
   exchange: 'm17 3 4 4-4 4m4-4H7a4 4 0 0 0-4 4m4 10-4-4 4-4m-4 4h14a4 4 0 0 0 4-4',
   fee: 'm5 19 14-14M9 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
@@ -153,7 +168,7 @@ async function loadPage(page = 1) {
       showFees: showFees.value,
       categoryId: categoryFilter.value?.id,
       merchantId: merchantFilter.value?.id,
-      summaryMetric: summaryFilter.value?.key,
+      summaryMetric: transactionMetric.value,
     })
     if (request.signal.aborted) return
     transactions.value.push(...result.data)
@@ -197,7 +212,7 @@ function openTransactions(
   categoryFilter.value = category
   merchantFilter.value = merchant
   summaryFilter.value = summary
-  typeFilter.value = category ? 'debit' : ''
+  typeFilter.value = ''
   providerFilter.value = ''
   showFees.value = merchant !== null
   tab.value = 'transactions'
@@ -209,7 +224,7 @@ function openMonthTransactions(
   category?: NonNullable<typeof categoryFilter.value>,
 ) {
   month.value = new Date(`${selectedMonth}-01T00:00:00Z`)
-  openTransactions(category)
+  openTransactions(category, null, category ? null : { key: 'living_expenses', name: 'Cheltuieli de trai' })
 }
 
 function clearCategoryFilter() {
@@ -245,6 +260,7 @@ function closeDialog() {
   detailsRequest?.abort()
   detailsRequest = undefined
   loadingDetails.value = false
+  if (dialog.value === 'edit' || dialog.value === 'rule-history') return finishEdit()
   dialog.value = null
   menuTrigger?.focus()
 }
@@ -267,10 +283,27 @@ async function openDetails() {
   }
 }
 
+async function saveShoppingList(listId: number | null) {
+  const row = activeRow.value
+  if (saving.value || dialog.value !== 'details' || row?.tx_type !== 'debit') return
+
+  saving.value = true
+  try {
+    const updated = await updateTransaction(row.uuid, { shopping_list_id: listId })
+    if (mounted) return updated
+  } finally {
+    saving.value = false
+  }
+}
+
 function openEdit() {
   const row = activeRow.value
   if (!row) return
   actionError.value = ''
+  createRule.value = false
+  includeHistory.value = false
+  editClassificationRecorded = false
+  ruleSource.value = originalRuleSource(row)
   draft.value = {
     to: row.to ?? '',
     tx_type: row.tx_type,
@@ -281,7 +314,6 @@ function openEdit() {
     category: row.category_id ?? null,
   }
   dialog.value = 'edit'
-  void loadCatalog()
 }
 
 async function loadCatalog() {
@@ -305,6 +337,102 @@ const selectedMerchant = computed({
     if (merchant) draft.value.category = merchant.category_id
   },
 })
+
+const expenseCategories = computed(
+  () =>
+    catalog.value?.categories.filter(
+      (category) =>
+        !category.is_income &&
+        (draft.value.tx_type !== 'transfer' || category.expense_group !== 'family'),
+    ) ?? [],
+)
+const incomeCategories = computed(
+  () => catalog.value?.categories.filter((category) => category.is_income) ?? [],
+)
+
+function changeEditType() {
+  if (draft.value.tx_type === 'refund') {
+    createRule.value = false
+    includeHistory.value = false
+  }
+  if (draft.value.tx_type === 'credit') return
+  const activeCategory = activeRow.value?.category
+  const category =
+    catalog.value?.categories.find(({ id }) => id === draft.value.category) ??
+    (activeCategory?.id === draft.value.category ? activeCategory : null)
+  if (
+    category?.is_income ||
+    (draft.value.tx_type === 'transfer' && category?.expense_group === 'family')
+  ) {
+    draft.value.category = null
+  }
+}
+
+function normalizeRuleCounterparty(value: string) {
+  const clean = value.replace(/\s+/gu, ' ').trim()
+  if (/^\+?[0-9() .-]+$/.test(clean)) {
+    const digits = clean.replace(/[^0-9]/g, '')
+    const phone = !clean.startsWith('+') && digits.startsWith('00') ? digits.slice(2) : digits
+    return /^[0-9]{7,15}$/.test(phone) ? phone : null
+  }
+  return /\p{L}/u.test(clean) ? clean.toLowerCase() : null
+}
+
+function originalRuleSource(row: FinanceTransaction) {
+  const details = row.details
+  if (details?.direction !== 'incoming' && details?.direction !== 'outgoing') return null
+
+  const original = [
+    details.direction === 'incoming' ? details.sender : details.recipient,
+    details.counterparty_phone,
+    row.provider === 'nexo' && ['Transfer In', 'Transfer Out', 'Top up Crypto'].includes(details.original_type ?? '')
+      ? details.description
+      : undefined,
+  ]
+  const candidates = original.flatMap((value) => {
+    const key = typeof value === 'string' && Array.from(value).length <= 255
+      && normalizeRuleCounterparty(value)
+    return key ? [{ key, value }] : []
+  })
+  const counterparty = candidates[0]?.value
+  return counterparty
+    ? { provider: row.provider, direction: details.direction, counterparty, keys: candidates.map(({ key }) => key) }
+    : null
+}
+
+function ruleError(reason: string, error: unknown) {
+  if (!(error instanceof ApiError)) return `Tranzacția a fost salvată. ${reason}`
+  const details = error.status >= 500
+    ? `Eroare de server (HTTP ${error.status}).`
+    : Object.values(error.errors).flat().join(' ') || error.message
+  return `Tranzacția a fost salvată. ${reason} ${details}`
+}
+
+async function savePersonalRule(source: NonNullable<typeof ruleSource.value>, request: AbortController) {
+  const { keys, ...identity } = source
+  const { tx_type, category: category_id } = draft.value
+  const rules = await listFinanceClassificationRules(request.signal).catch((error: unknown) => {
+    if (!request.signal.aborted) {
+      actionError.value = ruleError('Nu am putut verifica regulile existente.', error)
+    }
+    return null
+  })
+  if (!rules || request.signal.aborted) return false
+  const matches = rules.filter(
+    (rule) => rule.provider === identity.provider && rule.direction === identity.direction
+      && keys.includes(rule.counterparty),
+  )
+  if (matches.some((rule) => rule.tx_type !== tx_type || (rule.category_id ?? null) !== category_id)) {
+    actionError.value = 'Tranzacția a fost salvată. Există deja o regulă cu o altă clasificare pentru această contraparte.'
+    return false
+  }
+  if (!matches.length) {
+    await createFinanceClassificationRule({ ...identity, tx_type, category_id }, request.signal)
+  }
+  if (request.signal.aborted) return false
+  notifications.success(matches.length ? 'Regula există deja.' : 'Regula a fost salvată.')
+  return true
+}
 
 function openFinanceMenu(event: MouseEvent) {
   menuTrigger = event.currentTarget as HTMLButtonElement
@@ -335,6 +463,7 @@ function applyRowChange(uuid: string, changed?: FinanceTransaction) {
   const previous = transactions.value[index]
   if (!previous) return
 
+  const expenseLedger = transactionMetric.value === 'category_expenses' || transactionMetric.value === 'merchant_expenses'
   const matches =
     changed &&
     changed.transaction_date.startsWith(monthKey.value) &&
@@ -342,7 +471,13 @@ function applyRowChange(uuid: string, changed?: FinanceTransaction) {
     (!providerFilter.value || changed.provider === providerFilter.value) &&
     (!categoryFilter.value || changed.category_id === categoryFilter.value.id) &&
     (!merchantFilter.value || changed.merchant_id === merchantFilter.value.id) &&
-    (showFees.value || changed.tx_type !== 'fee')
+    (expenseLedger
+      ? changed.amount_ron !== null && (
+        changed.tx_type === 'debit' ||
+        (changed.tx_type === 'refund' && changed.category_id != null && !changed.category?.is_income) ||
+        (changed.tx_type === 'fee' && (merchantFilter.value || changed.category?.expense_group === 'fee'))
+      )
+      : showFees.value || changed.tx_type !== 'fee')
   if (!matches) {
     transactions.value.splice(index, 1)
   } else {
@@ -360,6 +495,20 @@ function applyRowChange(uuid: string, changed?: FinanceTransaction) {
   }
 }
 
+function finishEdit(updated = 0) {
+  if (updated > 0) {
+    statistics.invalidate()
+    notifications.success(`Tranzacții istorice actualizate: ${updated}.`)
+  } else if (changedEditMonths.size) {
+    statistics.invalidate(...changedEditMonths)
+  }
+  if (updated > 0 || editNeedsRelisting) refreshTransactions()
+  changedEditMonths.clear()
+  editNeedsRelisting = false
+  dialog.value = null
+  menuTrigger?.focus()
+}
+
 async function saveEdit() {
   const row = activeRow.value
   if (!row || saving.value) return
@@ -375,26 +524,57 @@ async function saveEdit() {
   if (merchant !== (row.merchant_id ?? null)) fields.merchant_id = merchant
   if (category !== (row.category_id ?? null) || fields.merchant_id !== undefined)
     fields.category_id = category
-  if (!Object.keys(fields).length) return closeDialog()
+  const source = createRule.value && tx_type !== 'refund' ? ruleSource.value : null
+  const shouldPreview = source && includeHistory.value
+  if (source && !editClassificationRecorded) {
+    // The chosen transaction is a manual edit, even when its classification values already match.
+    fields.tx_type = tx_type
+    fields.category_id = category
+  }
+  if (!Object.keys(fields).length && !source) return closeDialog()
 
   actionError.value = ''
   saving.value = true
   try {
-    const updated = await updateTransaction(row.uuid, fields)
-    statistics.invalidate(row.transaction_date.slice(0, 7), updated.transaction_date.slice(0, 7))
-    if (
-      summaryFilter.value &&
-      (fields.tx_type !== undefined ||
-        fields.category_id !== undefined ||
-        fields.amount_ron !== undefined ||
-        fields.transaction_date !== undefined)
-    ) {
-      refreshTransactions()
-    } else {
-      applyRowChange(row.uuid, updated)
+    if (Object.keys(fields).length) {
+      const updated = await updateTransaction(row.uuid, fields)
+      if (!mounted) return
+      activeRow.value = updated
+      editClassificationRecorded ||= source !== null
+      changedEditMonths.add(row.transaction_date.slice(0, 7))
+      changedEditMonths.add(updated.transaction_date.slice(0, 7))
+      if (
+        summaryFilter.value &&
+        (row.tx_type !== updated.tx_type ||
+          row.category_id !== updated.category_id ||
+          row.amount_ron !== updated.amount_ron ||
+          row.transaction_date !== updated.transaction_date)
+      ) {
+        editNeedsRelisting = true
+      } else {
+        applyRowChange(row.uuid, updated)
+      }
     }
-    dialog.value = null
-    menuTrigger?.focus()
+
+    if (source) {
+      const request = new AbortController()
+      ruleRequest = request
+      try {
+        if (!(await savePersonalRule(source, request)) || !mounted) return
+      } catch (error) {
+        if (!request.signal.aborted) {
+          actionError.value = error instanceof ApiError && error.status === 409
+            ? 'Tranzacția a fost salvată. Există deja o regulă cu o altă clasificare pentru această contraparte.'
+            : ruleError('Nu am putut salva regula.', error)
+        }
+        return
+      } finally {
+        ruleRequest = undefined
+      }
+    }
+
+    if (shouldPreview) dialog.value = 'rule-history'
+    else finishEdit()
   } catch (error) {
     actionError.value =
       error instanceof ApiError
@@ -476,7 +656,7 @@ async function submitImport() {
 
 function transactionSign(transaction: FinanceTransaction): string {
   if (transaction.tx_type === 'debit' || transaction.tx_type === 'fee') return '−'
-  if (transaction.tx_type === 'credit') return '+'
+  if (transaction.tx_type === 'credit' || transaction.tx_type === 'refund') return '+'
   if (transaction.details?.direction === 'outgoing') return '−'
   if (transaction.details?.direction === 'incoming') return '+'
   return ''
@@ -512,6 +692,8 @@ function secondaryLabel(transaction: FinanceTransaction): string {
 }
 
 onBeforeUnmount(() => {
+  ruleRequest?.abort()
+  if (changedEditMonths.size) statistics.invalidate(...changedEditMonths)
   mounted = false
   listing?.abort()
   detailsRequest?.abort()
@@ -596,6 +778,7 @@ onBeforeUnmount(() => {
           <option value="">Toate tipurile</option>
           <option value="debit">Cheltuieli</option>
           <option value="credit">Venituri</option>
+          <option value="refund">Retururi</option>
           <option value="transfer">Transferuri</option>
           <option value="exchange">Schimburi</option>
         </select>
@@ -746,6 +929,9 @@ onBeforeUnmount(() => {
         <button type="button" class="finance__action" @click="runClassification">
           Clasifică tranzacțiile
         </button>
+        <button type="button" class="finance__action" @click="dialog = 'rule-history'">
+          Aplică regulile de clasificare
+        </button>
       </div>
       <div v-else-if="dialog === 'menu'" class="finance-dialog finance-dialog__menu">
         <button type="button" class="finance__action" @click="openDetails">Vezi detalii</button>
@@ -754,15 +940,27 @@ onBeforeUnmount(() => {
           Șterge
         </button>
       </div>
-      <div v-else-if="dialog === 'details'" class="finance-dialog">
+      <div
+        v-else-if="dialog === 'details'"
+        class="finance-dialog finance-dialog--transaction-details"
+      >
         <p v-if="loadingDetails" role="status">Se încarcă…</p>
         <p v-else-if="actionError" role="alert">{{ actionError }}</p>
         <FinanceTransactionDetails
           v-else-if="activeRow"
           :transaction="activeRow"
           :type-label="typeLabels[activeRow.tx_type]"
+          :sign="transactionSign(activeRow)"
+          :icon-path="categoryIcons[activeRow.category?.icon ?? ''] || typeIcons[activeRow.tx_type]"
+          :save-shopping-list="saveShoppingList"
         />
       </div>
+      <FinanceRuleHistoryPreview
+        v-else-if="dialog === 'rule-history'"
+        @busy="saving = $event"
+        @applied="finishEdit"
+        @cancel="closeDialog"
+      />
       <form
         v-else-if="dialog === 'edit'"
         class="finance-dialog finance-dialog__form"
@@ -783,13 +981,21 @@ onBeforeUnmount(() => {
             >Categorie
             <select v-model="draft.category" :disabled="saving">
               <option :value="null">Fără categorie</option>
-              <option
-                v-for="category in catalog.categories"
-                :key="category.id"
-                :value="category.id"
-              >
+              <option v-for="category in expenseCategories" :key="category.id" :value="category.id">
                 {{ category.name }}
               </option>
+              <optgroup
+                v-if="draft.tx_type === 'credit' && incomeCategories.length"
+                label="Categorii de venit"
+              >
+                <option
+                  v-for="category in incomeCategories"
+                  :key="category.id"
+                  :value="category.id"
+                >
+                  {{ category.name }}
+                </option>
+              </optgroup>
             </select>
           </label>
         </template>
@@ -802,14 +1008,43 @@ onBeforeUnmount(() => {
             Încearcă din nou
           </button>
         </div>
+        <button
+          v-else
+          type="button"
+          class="finance__action finance-dialog__catalog"
+          :disabled="saving"
+          @click="loadCatalog"
+        >
+          Alege comerciantul sau categoria
+        </button>
         <label
           >Tip
-          <select v-model="draft.tx_type" :disabled="saving">
+          <select v-model="draft.tx_type" :disabled="saving" @change="changeEditType">
             <option v-for="(label, value) in typeLabels" :key="value" :value="value">
-              {{ label }}
+              {{
+                value === 'transfer' && activeRow?.provider === 'ing'
+                  ? 'Transfer între conturile proprii'
+                  : label
+              }}
             </option>
           </select>
         </label>
+        <div v-if="draft.tx_type !== 'refund'" class="finance-dialog__rules">
+          <label>
+            <input
+              v-model="createRule"
+              type="checkbox"
+              :disabled="saving || !ruleSource"
+              @change="!createRule && (includeHistory = false)"
+            />
+            Aplică automat această clasificare pe viitor
+          </label>
+          <small v-if="!ruleSource">Extrasul nu conține o contraparte și o direcție pentru regulă.</small>
+          <label v-if="createRule">
+            <input v-model="includeHistory" type="checkbox" :disabled="saving" />
+            Aplică și tranzacțiilor istorice
+          </label>
+        </div>
         <label
           >Dată (UTC)<input v-model="draft.date" type="date" required :disabled="saving"
         /></label>

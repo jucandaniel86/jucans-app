@@ -37,6 +37,7 @@ use App\Http\Controllers\Api\ProjectNoteTypeFieldController;
   use App\Http\Controllers\Api\ProjectDailyTasksController;
   use App\Http\Controllers\Api\ProjectChartController;
   use App\Http\Controllers\Api\FinanceController;
+  use App\Http\Controllers\Api\FinanceClassificationRuleController;
   use App\Http\Controllers\Api\FinanceCatalogController;
   use App\Http\Controllers\Api\FinanceStatisticsController;
 
@@ -45,10 +46,15 @@ use App\Http\Controllers\Api\ProjectNoteTypeFieldController;
   Route::middleware('auth:sanctum')->group(function () {
     Route::get('/finance/transactions', [FinanceController::class, 'index']);
     Route::get('/finance/transactions/{uuid}', [FinanceController::class, 'show'])->whereUuid('uuid');
+    Route::get('/finance/transactions/{uuid}/shopping-list-suggestions', [FinanceController::class, 'shoppingListSuggestions'])->whereUuid('uuid');
     Route::patch('/finance/transactions/{uuid}', [FinanceController::class, 'update'])->whereUuid('uuid');
     Route::delete('/finance/transactions/{uuid}', [FinanceController::class, 'destroy'])->whereUuid('uuid');
     Route::post('/finance/import', [FinanceController::class, 'store']);
     Route::post('/finance/transactions/classify', [FinanceController::class, 'classify']);
+    Route::get('/finance/classification-rules', [FinanceClassificationRuleController::class, 'index']);
+    Route::post('/finance/classification-rules', [FinanceClassificationRuleController::class, 'store']);
+    Route::delete('/finance/classification-rules/{rule}', [FinanceClassificationRuleController::class, 'destroy'])->whereNumber('rule');
+    Route::post('/finance/classification-rules/retroactive', [FinanceClassificationRuleController::class, 'retroactive']);
     Route::get('/finance/catalog', [FinanceCatalogController::class, 'index'])->name('finance.catalog');
     Route::get('/finance/statistics', FinanceStatisticsController::class);
     Route::get('/project-categories', [ProjectCategoryController::class, 'index']);

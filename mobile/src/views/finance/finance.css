@@ -256,7 +256,7 @@
   --row-tone: var(--finance-debit);
 }
 
-.finance__row[data-type='credit'] {
+.finance__row:is([data-type='credit'], [data-type='refund']) {
   --row-tone: var(--finance-credit);
 }
 
@@ -268,7 +268,7 @@
   --row-tone: var(--finance-fee);
 }
 
-.finance__row:is([data-type='credit'], [data-type='exchange'], [data-type='fee']) .finance__amount {
+.finance__row:is([data-type='credit'], [data-type='refund'], [data-type='exchange'], [data-type='fee']) .finance__amount {
   color: var(--row-tone);
 }
 
@@ -440,6 +440,31 @@
   min-height: 44px;
 }
 
+:global(.modal-overlay:has(.finance-dialog--transaction-details)) {
+  padding: calc(12px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px))
+    calc(12px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
+}
+
+:global(.modal:has(.finance-dialog--transaction-details)) {
+  display: flex;
+  max-height: calc(
+    100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+  );
+  flex-direction: column;
+  overflow: hidden;
+}
+
+:global(.modal:has(.finance-dialog--transaction-details) .modal-header) {
+  flex-shrink: 0;
+}
+
+:global(.modal:has(.finance-dialog--transaction-details) .modal-body) {
+  min-height: 0;
+  padding: 0 var(--space-4) var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .finance-import,
 .finance-dialog__form,
 .finance-dialog__menu {
@@ -469,7 +494,7 @@
 
 .finance-import select,
 .finance-import input,
-.finance-dialog__form :is(input, select, textarea) {
+.finance-dialog__form :is(input:not([type='checkbox']), select, textarea) {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -478,6 +503,29 @@
   border-radius: var(--finance-radius);
   background: var(--finance-surface);
   color: var(--finance-text);
+}
+
+.finance-dialog__catalog {
+  justify-self: start;
+}
+
+.finance-dialog__rules {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--finance-separator);
+  border-radius: var(--finance-radius);
+}
+
+.finance-dialog__rules label {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.finance-dialog__rules small {
+  display: block;
+  padding-bottom: var(--space-2);
+  color: var(--finance-muted);
 }
 
 .finance-import p,

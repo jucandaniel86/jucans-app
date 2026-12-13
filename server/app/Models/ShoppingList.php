@@ -29,6 +29,17 @@ class ShoppingList extends Model
         return static::query()->accessibleTo($user)->whereKey($this->id)->exists();
     }
 
+    public function scopeEligibleForFinance(Builder $query, User $user): Builder
+    {
+        return $query->where('status', 'closed')->where(function (Builder $query) use ($user): void {
+            $query->where('created_by', $user->id)
+                ->orWhere(function (Builder $query) use ($user): void {
+                    $query->whereIn('visibility', ['shared', 'public'])
+                        ->whereHas('users', fn (Builder $query) => $query->whereKey($user->id));
+                });
+        });
+    }
+
     protected $fillable = [
         'name',
         'status',
@@ -67,5 +78,10 @@ class ShoppingList extends Model
     public function items(): HasMany
     {
         return $this->hasMany(ShoppingListItem::class);
+    }
+
+    public function transactions(): HasMany
+    {
+        return $this->hasMany(Transaction::class);
     }
 }

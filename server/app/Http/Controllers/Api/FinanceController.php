@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\FinanceMerchant;
+use App\Models\ShoppingList;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Payments\Parser\INGParser;
@@ -11,8 +12,10 @@ use App\Payments\Parser\NexoParser;
 use App\Payments\Repositories\TransactionQueries;
 use App\Payments\Repositories\TransactionService;
 use App\Payments\Resources\TransactionResource;
+use App\Payments\Resources\TransactionShoppingListResource;
 use App\Payments\Services\Exchange\ExchangeService;
 use App\Payments\Services\MerchantClassificationService;
+use App\Payments\Services\PersonalClassificationService;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use ErrorException;
@@ -20,6 +23,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -28,7 +32,7 @@ use Symfony\Component\HttpFoundation\File\Exception\FileException;
 
 class FinanceController extends Controller
 {
-    private const TYPES = ['credit', 'debit', 'exchange', 'transfer', 'fee'];
+    private const TYPES = ['credit', 'debit', 'exchange', 'transfer', 'fee', 'refund'];
 
     public function index(Request $request, TransactionQueries $queries): AnonymousResourceCollection
     {
@@ -62,12 +66,34 @@ class FinanceController extends Controller
 
     public function show(Request $request, string $uuid, TransactionQueries $queries): TransactionResource
     {
-        return new TransactionResource($queries->findTransaction($request->user(), $uuid));
+        return $this->transactionDetails($queries->findTransaction($request->user(), $uuid), $request->user());
+    }
+
+    public function shoppingListSuggestions(Request $request, string $uuid, TransactionQueries $queries): AnonymousResourceCollection
+    {
+        $user = $request->user();
+        $transaction = $queries->findTransaction($user, $uuid, []);
+        $pagination = $request->validate([
+            'page' => ['sometimes', 'required', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'required', 'integer', 'min:1', 'max:100'],
+        ]);
+        $bookingDay = $transaction->transaction_date->startOfDay();
+
+        return TransactionShoppingListResource::collection(ShoppingList::query()->useWritePdo()
+            ->eligibleForFinance($user)
+            ->orderByRaw('CASE WHEN closed_at >= ? AND closed_at < ? THEN 0 ELSE 1 END', [
+                $bookingDay->subDays(3)->toDateTimeString(),
+                $bookingDay->addDays(4)->toDateTimeString(),
+            ])
+            ->orderByDesc('closed_at')->orderByDesc('id')
+            ->paginate((int) ($pagination['per_page'] ?? 15), ['id', 'name', 'closed_at'])
+            ->appends($pagination));
     }
 
     public function update(Request $request, string $uuid, TransactionQueries $queries, TransactionService $transactions): TransactionResource
     {
-        $transaction = $queries->findTransaction($request->user(), $uuid);
+        $user = $request->user();
+        $transaction = $queries->findTransaction($user, $uuid, []);
         $data = $request->validate([
             'to' => ['sometimes', 'nullable', 'string', 'max:255'],
             'tx_type' => ['sometimes', 'required', Rule::in(self::TYPES)],
@@ -76,6 +102,7 @@ class FinanceController extends Controller
             'notes' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'merchant_id' => ['sometimes', 'nullable', 'integer', 'exists:finance_merchants,id'],
             'category_id' => ['sometimes', 'nullable', 'integer', 'exists:finance_categories,id'],
+            'shopping_list_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'uuid' => ['missing'],
             'user_id' => ['missing'],
             'provider' => ['missing'],
@@ -87,7 +114,22 @@ class FinanceController extends Controller
             $data['category_id'] = FinanceMerchant::query()->findOrFail($data['merchant_id'])->category_id;
         }
 
-        return new TransactionResource($transactions->updateTransaction($transaction, $data));
+        $updated = DB::transaction(function () use ($transaction, $data, $user, $transactions): Transaction {
+            if (isset($data['shopping_list_id'])) {
+                // Sharing changes lock this same row. Check membership after acquiring the lock.
+                $list = ShoppingList::query()->lockForUpdate()->find($data['shopping_list_id'], ['id']);
+                if (! $list || ! ShoppingList::query()->eligibleForFinance($user)->whereKey($list->id)->exists()) {
+                    throw ValidationException::withMessages(['shopping_list_id' => 'Choose a completed shopping list you own or participate in.']);
+                }
+            }
+            if (array_key_exists('shopping_list_id', $data)) {
+                $transaction->shoppingList()->associate($data['shopping_list_id']);
+            }
+
+            return $transactions->updateTransaction($transaction, $data);
+        });
+
+        return $this->transactionDetails($updated, $user);
     }
 
     public function destroy(Request $request, string $uuid, TransactionQueries $queries, TransactionService $transactions): Response
@@ -109,6 +151,7 @@ class FinanceController extends Controller
         TransactionService $transactions,
         ExchangeService $exchange,
         MerchantClassificationService $classification,
+        PersonalClassificationService $personalClassification,
     ): JsonResponse {
         $upload = $request->validate([
             'provider' => ['required', Rule::in(['ing', 'nexo'])],
@@ -130,6 +173,7 @@ class FinanceController extends Controller
         $user = $request->user();
         $missingConversions = [];
         $rates = $isNexo ? $this->nexoRates($user, $parsed->transactions, $exchange) : [];
+        $rules = $personalClassification->loadRules($user, $upload['provider']);
 
         foreach ($parsed->transactions as $index => $data) {
             $number = $index + 1;
@@ -138,6 +182,12 @@ class FinanceController extends Controller
                     $data = $this->withRon($data, $rates, $exchange);
                 }
                 $data += $classification->match($data['to'] ?? null, $data['details']['merchant'] ?? null);
+                if ($rules !== [] && ($data['merchant_id'] ?? null) === null && ($data['category_id'] ?? null) === null) {
+                    $match = $personalClassification->match($rules, $data['provider'], $data['to'] ?? null, $data['details'] ?? []);
+                    if ($match && ($match['tx_type'] !== $data['tx_type'] || $match['category_id'] !== null)) {
+                        $data = array_replace($data, $match, ['classification_source' => 'rule']);
+                    }
+                }
                 $transaction = $transactions->saveTransaction($user, $data);
             } catch (ValidationException $exception) {
                 $errors[] = "Transaction {$number}: ".$exception->validator->errors()->first();
@@ -183,6 +233,14 @@ class FinanceController extends Controller
         }
 
         return response()->json($summary);
+    }
+
+    private function transactionDetails(Transaction $transaction, User $user): TransactionResource
+    {
+        return new TransactionResource($transaction->load([
+            'shoppingList' => fn ($query) => $query->useWritePdo()->eligibleForFinance($user)
+                ->select('id', 'name', 'closed_at'),
+        ]));
     }
 
     private function nexoRates(User $user, array $rows, ExchangeService $exchange): array

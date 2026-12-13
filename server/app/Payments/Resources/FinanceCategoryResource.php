@@ -9,6 +9,6 @@ class FinanceCategoryResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        return $this->resource->only(['id', 'name', 'icon', 'color', 'expense_group']);
+        return $this->resource->only(['id', 'name', 'icon', 'color', 'expense_group', 'is_income']);
     }
 }

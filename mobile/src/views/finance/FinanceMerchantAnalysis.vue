@@ -6,7 +6,7 @@ import type {
   FinanceStatisticsMerchant,
 } from '@/services/financeApi'
 import { categoryIcons } from './categoryIcons'
-import { formatRon, toCents } from './financeMoney'
+import { formatRon, roundDivision, toCents } from './financeMoney'
 
 const props = defineProps<{ statistics: FinanceStatistics | undefined }>()
 const emit = defineEmits<{ merchant: [merchant: Pick<FinanceStatisticsMerchant, 'id' | 'name'>] }>()
@@ -75,8 +75,7 @@ const count = computed(() =>
 
 function averageAmount(cents: bigint, transactions: number) {
   if (!transactions) return '—'
-  const divisor = BigInt(transactions)
-  return formatRon((cents + divisor / 2n) / divisor)
+  return formatRon(roundDivision(cents, BigInt(transactions)))
 }
 
 const rows = computed(() =>
@@ -90,7 +89,7 @@ const rows = computed(() =>
     share:
       total.value === 0n
         ? 0
-        : Number((merchant.cents * 1000n + total.value / 2n) / total.value) / 10,
+        : Number(roundDivision(merchant.cents * 1000n, total.value)) / 10,
   })),
 )
 </script>
@@ -151,7 +150,7 @@ const rows = computed(() =>
           </small>
           <small class="finance-merchants__number">Medie {{ merchant.averageLabel }}</small>
           <span class="finance-merchants__track" aria-hidden="true">
-            <span :style="{ width: `${merchant.share}%` }" />
+            <span :style="{ width: `${Math.max(0, Math.min(100, merchant.share))}%` }" />
           </span>
           <small class="finance-merchants__number">{{ shareFormat.format(merchant.share) }}%</small>
           <span class="finance-statistics__chevron" aria-hidden="true">›</span>

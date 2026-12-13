@@ -4,7 +4,7 @@ import type { FinanceStatisticsCategory, FinanceStatisticsMerchant } from '@/ser
 import { useFinanceStatisticsStore } from '@/stores/financeStatistics'
 import FinanceMerchantAnalysis from './FinanceMerchantAnalysis.vue'
 import FinanceMonthlyComparison from './FinanceMonthlyComparison.vue'
-import { formatRon, toCents } from './financeMoney'
+import { formatRon, roundDivision, toCents } from './financeMoney'
 
 type Category = Pick<FinanceStatisticsCategory, 'id' | 'name'>
 
@@ -82,7 +82,7 @@ const rows = computed(() => {
           (value) => Number.isFinite(Number(value)) && Number(value) !== 0,
         )
       const cents =
-        amount != null && /^\d+(?:\.\d{1,2})?$/.test(amount) && hasActivity ? toCents(amount) : null
+        amount != null && /^-?\d+(?:\.\d{1,2})?$/.test(amount) && hasActivity ? toCents(amount) : null
 
       return {
         month,
@@ -93,7 +93,7 @@ const rows = computed(() => {
       }
     })
 })
-const maximum = computed(() => Math.max(0, ...rows.value.map(({ value }) => value ?? 0)))
+const maximum = computed(() => Math.max(0, ...rows.value.map(({ value }) => Math.abs(value ?? 0))))
 const average = computed(() => {
   const today = new Date()
   const currentMonth = new Date(Date.UTC(today.getFullYear(), today.getMonth(), 1))
@@ -106,7 +106,7 @@ const average = computed(() => {
 
   const count = BigInt(completed.length)
   const total = completed.reduce((sum, cents) => sum + cents, 0n)
-  return formatRon((total + count / 2n) / count)
+  return formatRon(roundDivision(total, count))
 })
 
 function openMonth(month: string) {
@@ -166,7 +166,8 @@ function openMonth(month: string) {
             <span
               v-if="row.value !== null"
               class="finance-statistics__bar"
-              :style="{ width: `${maximum ? (row.value / maximum) * 100 : 0}%` }"
+              :class="{ 'finance-statistics__bar--negative': row.value < 0 }"
+              :style="{ width: `${maximum ? (Math.abs(row.value) / maximum) * 100 : 0}%` }"
             />
           </span>
           <span
@@ -327,6 +328,11 @@ function openMonth(month: string) {
 
 [aria-current='date'] .finance-statistics__bar {
   background: var(--finance-accent);
+}
+
+.finance-statistics__chart .finance-statistics__bar--negative {
+  background: transparent;
+  border: 1px solid var(--finance-credit);
 }
 
 .finance-statistics__amount {
