@@ -98,6 +98,7 @@ class FinanceStatisticsApiTest extends TestCase
             'regular_loan_repayments' => '50.00',
             'early_loan_repayments' => '25.00',
             'unclassified_refunds' => '0.00',
+            'cash_withdrawals' => '0.00',
             'total_expenses' => '241.00',
             'total_outflow' => '281.00',
             'total_inflows' => '436.00',
@@ -309,6 +310,53 @@ class FinanceStatisticsApiTest extends TestCase
         $this->getJson($query.'income')->assertOk()->assertJsonCount(1, 'data');
         $this->getJson($query.'unclassified_refunds')->assertOk()->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.uuid', $unclassified->uuid);
+    }
+
+    public function test_cash_withdrawals_are_outflows_without_counting_as_expenses(): void
+    {
+        $user = $this->user('owner');
+        Sanctum::actingAs($user);
+        $cash = FinanceCategory::where('name', FinanceCategory::CASH_WITHDRAWALS)->firstOrFail();
+        $family = FinanceCategory::where('name', 'Family Transfers')->firstOrFail();
+        $early = FinanceCategory::where('name', FinanceCategory::EARLY_LOAN_REPAYMENTS)->firstOrFail();
+        $groceries = $this->category('Groceries');
+        $this->transaction($user, 'credit', '500');
+        $this->transaction($user, 'debit', '100', category: $groceries);
+        $this->transaction($user, 'debit', '20', category: $family);
+        $this->transaction($user, 'debit', '30', category: $early);
+        $withdrawal = $this->transaction($user, 'debit', '50', category: $cash);
+        $this->transaction($user, 'transfer', '900', category: $cash);
+        $this->transaction($user, 'debit', null, category: $cash);
+        $this->transaction($user, 'debit', '900', category: $cash)->delete();
+        $this->transaction($this->user('other'), 'debit', '900', category: $cash);
+        $this->transaction($user, 'debit', '40', '2026-10-10 12:00:00', $cash);
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $response = $this->getJson(self::ENDPOINT)->assertOk();
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+        $this->assertCount(3, $queries);
+        $response->assertJsonPath('summary.cash_withdrawals', '50.00')
+            ->assertJsonPath('summary.living_expenses', '100.00')
+            ->assertJsonPath('summary.total_expenses', '130.00')
+            ->assertJsonPath('summary.total_outflow', '200.00')
+            ->assertJsonPath('summary.monthly_surplus', '300.00')
+            ->assertJsonPath('summary.saving_capacity', '330.00')
+            ->assertJsonPath('previous_month.cash_withdrawals', '40.00')
+            ->assertJsonPath('previous_month.total_expenses', '0.00')
+            ->assertJsonPath('previous_month.total_outflow', '40.00')
+            ->assertJsonPath('monthly_trend.10.summary.cash_withdrawals', '40.00')
+            ->assertJsonPath('monthly_trend.11.summary.cash_withdrawals', '50.00');
+        $this->assertNotContains($cash->id, array_column($response->json('categories'), 'id'));
+        $this->assertNotContains($cash->id, array_column($response->json('monthly_trend.11.categories'), 'id'));
+        $query = '/api/finance/transactions?start_date=2026-11-01&end_date=2026-11-30&summary_metric=';
+        $this->getJson($query.'cash_withdrawals')->assertOk()->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.uuid', $withdrawal->uuid);
+        $outflow = $this->getJson($query.'total_outflow')->assertOk()->assertJsonCount(4, 'data')->json('data');
+        $this->assertContains($withdrawal->uuid, array_column($outflow, 'uuid'));
+        $expenses = $this->getJson($query.'total_expenses')->assertOk()->assertJsonCount(2, 'data')->json('data');
+        $this->assertNotContains($withdrawal->uuid, array_column($expenses, 'uuid'));
     }
 
     public function test_family_category_migration_reuses_the_existing_category(): void

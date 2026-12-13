@@ -40,6 +40,7 @@ use App\Http\Controllers\Api\ProjectNoteTypeFieldController;
   use App\Http\Controllers\Api\FinanceClassificationRuleController;
   use App\Http\Controllers\Api\FinanceCatalogController;
   use App\Http\Controllers\Api\FinanceStatisticsController;
+  use App\Http\Controllers\Api\FinanceHistoryController;
 
   Route::post('/auth/login', [AuthController::class, 'login']);
 
@@ -57,6 +58,7 @@ use App\Http\Controllers\Api\ProjectNoteTypeFieldController;
     Route::post('/finance/classification-rules/retroactive', [FinanceClassificationRuleController::class, 'retroactive']);
     Route::get('/finance/catalog', [FinanceCatalogController::class, 'index'])->name('finance.catalog');
     Route::get('/finance/statistics', FinanceStatisticsController::class);
+    Route::get('/finance/history', FinanceHistoryController::class);
     Route::get('/project-categories', [ProjectCategoryController::class, 'index']);
     Route::get('/projects/daily-tasks', ProjectDailyTasksController::class);
     Route::get('/projects/favorites', [ProjectController::class, 'favorites']);

@@ -30,7 +30,8 @@ const router = createRouter({
   scrollBehavior(to, _from, savedPosition) {
     // Recipes restores its entry's scroll only after its async list has rendered.
     if (to.meta.recipeListing) return false
-    if (to.name === 'recipe-detail') return savedPosition ?? { top: 0, left: 0 }
+    if (to.name === 'recipe-detail' || to.name === 'finance-history')
+      return savedPosition ?? { top: 0, left: 0 }
     if (!savedPosition && to.name === 'home' && to.hash === '#daily-tasks')
       return {
         el: to.hash,
@@ -59,6 +60,17 @@ const router = createRouter({
           path: 'finance',
           name: 'finance',
           component: () => import('@/views/finance/FinanceView.vue'),
+          props: ({ query }) => ({
+            initialMonth: typeof query.month === 'string' ? query.month : undefined,
+          }),
+        },
+        {
+          path: 'finance/history',
+          name: 'finance-history',
+          component: () => import('@/views/finance/FinanceHistoryView.vue'),
+          props: ({ query }) => ({
+            initialMonth: typeof query.month === 'string' ? query.month : undefined,
+          }),
         },
         {
           path: 'projects/create',

@@ -184,7 +184,8 @@ class FinanceController extends Controller
                 $data += $classification->match($data['to'] ?? null, $data['details']['merchant'] ?? null);
                 if ($rules !== [] && ($data['merchant_id'] ?? null) === null && ($data['category_id'] ?? null) === null) {
                     $match = $personalClassification->match($rules, $data['provider'], $data['to'] ?? null, $data['details'] ?? []);
-                    if ($match && ($match['tx_type'] !== $data['tx_type'] || $match['category_id'] !== null)) {
+                    if ($match && ($match['tx_type'] !== $data['tx_type'] || $match['category_id'] !== null
+                        || TransactionService::isIngCashWithdrawal($data))) {
                         $data = array_replace($data, $match, ['classification_source' => 'rule']);
                     }
                 }

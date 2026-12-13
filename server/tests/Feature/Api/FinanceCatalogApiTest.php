@@ -47,6 +47,23 @@ class FinanceCatalogApiTest extends TestCase
         $this->assertSame([], (new MerchantClassificationService)->match('PLAYSTATION'));
     }
 
+    public function test_wonderland_catalog_entry_reuses_the_normalized_exact_matcher(): void
+    {
+        $this->seed(FinanceCatalogSeeder::class);
+        $this->seed(FinanceCatalogSeeder::class);
+        $merchant = FinanceMerchant::where('name', 'Grădinița Wonderland')->sole();
+        $this->assertSame('Education', $merchant->category->name);
+        $this->assertSame('images/merchants/wonderland.webp', $merchant->logo);
+        $this->assertFileExists(public_path($merchant->logo));
+
+        $classifier = new MerchantClassificationService;
+        $match = ['merchant_id' => $merchant->id, 'category_id' => $merchant->category_id];
+        $this->assertSame($match, $classifier->match('GRADINITA WONDERLAND'));
+        $this->assertSame($match, $classifier->match(null, ' Grădinița   Wonderland '));
+        $this->assertSame([], $classifier->match('GRADINITA WONDERLAND 2'));
+        $this->assertSame([], $classifier->match('GRADINITA WONDERLAND', 'LIDL RO-321'));
+    }
+
     public function test_batch_classification_is_scoped_and_preserves_manual_assignments(): void
     {
         $this->seed(FinanceCatalogSeeder::class);

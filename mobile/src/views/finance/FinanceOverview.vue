@@ -85,12 +85,12 @@ onUnmounted(() => {
   layoutObserver?.disconnect()
 })
 
-const incomeRows: { key: FinanceSummaryMetric; name: string }[] = [
+const incomeRows = [
   { key: 'salary_income', name: 'Salariu' },
   { key: 'social_benefits_income', name: 'Ajutoare și alocații' },
   { key: 'other_income', name: 'Alte venituri' },
   { key: 'unclassified_income', name: 'Venituri neclasificate' },
-]
+] as const satisfies readonly { key: FinanceSummaryMetric; name: string }[]
 const otherOutflows: { key: FinanceSummaryMetric; name: string }[] = [
   { key: 'regular_loan_repayments', name: 'Rate lunare' },
   { key: 'family_transfers', name: 'Transferuri familie' },
@@ -98,8 +98,12 @@ const otherOutflows: { key: FinanceSummaryMetric; name: string }[] = [
   { key: 'bank_fees', name: 'Comisioane bancare' },
   { key: 'early_loan_repayments', name: 'Rambursări anticipate' },
   { key: 'unclassified_expenses', name: 'Cheltuieli neclasificate' },
+  { key: 'cash_withdrawals', name: 'Retrageri numerar' },
 ]
 const data = computed(() => (entry.value?.status === 'ready' ? entry.value.data : undefined))
+const outflowRows = computed(() =>
+  otherOutflows.map((row) => ({ ...row, amount: data.value?.summary[row.key] ?? null })),
+)
 const recordedIncomeRows = computed(() =>
   incomeRows.filter(({ key }) => {
     const amount = data.value?.summary[key]
@@ -220,7 +224,7 @@ const categoryRows = computed(() =>
       <template v-else>
         <nav
           ref="sectionNavigation"
-          class="finance-overview__section-nav"
+          class="finance-overview__section-nav finance-section-tabs"
           aria-label="Secțiuni prezentare Finance"
           :style="{ top: `${stickyTop}px` }"
         >
@@ -299,16 +303,17 @@ const categoryRows = computed(() =>
             <h2>Alte ieșiri</h2>
             <div class="finance-overview__outflows">
               <button
-                v-for="row in otherOutflows"
+                v-for="row in outflowRows"
                 :key="row.key"
                 class="finance-overview__summary-row"
                 type="button"
                 :data-metric="row.key"
-                @click="emit('summary', row)"
+                :disabled="row.amount === null"
+                @click="emit('summary', { key: row.key, name: row.name })"
               >
                 <span>{{ row.name }}</span>
-                <strong>{{ decimal(data.summary[row.key]) }} RON</strong>
-                <span class="finance-overview__chevron" aria-hidden="true">›</span>
+                <strong>{{ row.amount === null ? '—' : `${decimal(row.amount)} RON` }}</strong>
+                <span v-if="row.amount !== null" class="finance-overview__chevron" aria-hidden="true">›</span>
               </button>
             </div>
           </section>
@@ -462,6 +467,7 @@ const categoryRows = computed(() =>
   </div>
 </template>
 
+<style scoped src="./financeSectionTabs.css"></style>
 <style scoped>
 .finance__status {
   margin: 12px 0;
@@ -558,6 +564,10 @@ button.finance-overview__summary-row {
   cursor: pointer;
 }
 
+button.finance-overview__summary-row:disabled {
+  cursor: default;
+}
+
 .finance-overview__summary-row > span:first-child,
 .finance-overview__summary-row small {
   color: var(--finance-muted);
@@ -619,39 +629,6 @@ button.finance-overview__summary-row {
 .finance-overview__category small,
 .finance-overview__quality {
   color: var(--finance-muted);
-}
-
-.finance-overview__section-nav {
-  position: sticky;
-  z-index: 4;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 2px;
-  padding: 3px;
-  margin-bottom: 8px;
-  border: 1px solid var(--finance-separator);
-  border-radius: var(--finance-radius);
-  background: var(--finance-surface);
-}
-
-.finance-overview__section-nav button {
-  min-width: 0;
-  min-height: 36px;
-  padding: 3px 4px;
-  border: 1px solid transparent;
-  border-radius: var(--finance-radius);
-  background: transparent;
-  color: var(--finance-text);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.finance-overview__section-nav button[aria-current='location'] {
-  border-color: var(--finance-separator);
-  background: var(--finance-background);
-  color: var(--finance-accent);
-  font-weight: 600;
 }
 
 .finance-overview__distribution {

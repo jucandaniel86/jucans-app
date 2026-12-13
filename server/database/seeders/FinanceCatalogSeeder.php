@@ -32,6 +32,12 @@ class FinanceCatalogSeeder extends Seeder
         ['Apple', 'Subscriptions', ['APPLE.COM/BILL']],
         ['PlayStation', 'Entertainment', ['PLAYSTATION']],
         ['Apa Bolintin', 'Utilities', ['SC STYLE CONSTRUCT SRL']],
+        [
+            'Grădinița Wonderland',
+            'Education',
+            ['GRADINITA WONDERLAND'],
+            'images/merchants/wonderland.webp',
+        ],
     ];
 
     public function run(): void
@@ -45,10 +51,12 @@ class FinanceCatalogSeeder extends Seeder
         }
 
         $categoryIds = FinanceCategory::query()->pluck('id', 'name');
-        foreach (self::MERCHANTS as [$name, $category, $aliases]) {
+        foreach (self::MERCHANTS as $merchant) {
+            [$name, $category, $aliases, $logo] = $merchant + [3 => null];
             FinanceMerchant::firstOrCreate(['name' => $name], [
                 'category_id' => $categoryIds[$category],
                 'aliases' => $aliases,
+                'logo' => $logo,
             ]);
         }
     }

@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import AppModal from '@/components/app/AppModal.vue'
 import { ApiError } from '@/services/api'
 import { useFinanceStatisticsStore } from '@/stores/financeStatistics'
 import { useNotificationStore } from '@/stores/notifications'
 import FinanceOverview from './FinanceOverview.vue'
+import FinanceMonthNavigator from './FinanceMonthNavigator.vue'
 import FinanceStatistics from './FinanceStatistics.vue'
 import FinanceTransactionDetails from './FinanceTransactionDetails.vue'
 import FinanceRuleHistoryPreview from './FinanceRuleHistoryPreview.vue'
 import { categoryIcons } from './categoryIcons'
+import { financeMonth } from './financeMonth'
 import {
   classifyTransactions,
   createFinanceClassificationRule,
@@ -30,9 +33,10 @@ import {
   type TransactionType,
 } from '@/services/financeApi'
 
-const today = new Date()
-const month = ref(new Date(Date.UTC(today.getFullYear(), today.getMonth(), 1)))
+const props = defineProps<{ initialMonth?: string }>()
+const month = ref(financeMonth(props.initialMonth))
 const monthKey = computed(() => month.value.toISOString().slice(0, 7))
+const historyLocation = computed(() => ({ name: 'finance-history', query: { month: monthKey.value } }))
 const tabs = [
   { id: 'overview', label: 'Overview' },
   { id: 'transactions', label: 'Transactions' },
@@ -104,11 +108,6 @@ const dialogTitle = computed(() => {
   return 'Acțiuni tranzacție'
 })
 
-const monthFormat = new Intl.DateTimeFormat('ro-RO', {
-  month: 'short',
-  year: 'numeric',
-  timeZone: 'UTC',
-})
 const dayFormat = new Intl.DateTimeFormat('ro-RO', {
   weekday: 'short',
   day: 'numeric',
@@ -702,27 +701,17 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="finance">
-    <header class="finance__header">
-      <h1>Finance</h1>
-      <div class="finance__month" role="group" aria-label="Luna selectată">
-        <button
-          class="finance__icon-button"
-          type="button"
-          aria-label="Luna anterioară"
-          @click="changeMonth(-1)"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
-        </button>
-        <span aria-live="polite">{{ monthFormat.format(month) }}</span>
-        <button
-          class="finance__icon-button"
-          type="button"
-          aria-label="Luna următoare"
-          @click="changeMonth(1)"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-        </button>
+    <header class="finance__header finance__header--with-history">
+      <div class="finance__title">
+        <h1>Finance</h1>
+        <RouterLink class="finance__history-link" :to="historyLocation">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 1 2.6 6.4M3 4v8h8m1-5v5l3 2" />
+          </svg>
+          History
+        </RouterLink>
       </div>
+      <FinanceMonthNavigator :month="month" @change="changeMonth" />
       <div class="finance__header-actions">
         <button
           ref="importButton"
@@ -932,6 +921,13 @@ onBeforeUnmount(() => {
         <button type="button" class="finance__action" @click="dialog = 'rule-history'">
           Aplică regulile de clasificare
         </button>
+        <RouterLink
+          class="finance__action finance-dialog__link"
+          :to="historyLocation"
+          @click="closeDialog"
+        >
+          History
+        </RouterLink>
       </div>
       <div v-else-if="dialog === 'menu'" class="finance-dialog finance-dialog__menu">
         <button type="button" class="finance__action" @click="openDetails">Vezi detalii</button>

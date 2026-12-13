@@ -246,6 +246,7 @@ export interface FinanceStatisticsSummary {
   bank_fees: string
   unclassified_expenses: string
   unclassified_refunds: string
+  cash_withdrawals?: string | null
   total_expenses: string
   total_outflow: string
   net_cash_flow: string
@@ -302,6 +303,17 @@ export interface FinanceStatistics {
 
 export function getFinanceStatistics(month: string) {
   return api.get<FinanceStatistics>(`/finance/statistics?${new URLSearchParams({ month })}`)
+}
+
+export interface FinanceHistory {
+  months: (FinanceStatistics['monthly_trend'][number] & {
+    is_incomplete: boolean
+    has_transactions: boolean
+  })[]
+}
+
+export function getFinanceHistory(month: string, signal: AbortSignal) {
+  return api.get<FinanceHistory>(`/finance/history?${new URLSearchParams({ month })}`, { signal })
 }
 
 export function listTransactions(

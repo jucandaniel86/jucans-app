@@ -315,6 +315,46 @@ class FinanceApiTest extends TestCase
         $this->assertSame('credit', $correction->fresh()->tx_type);
     }
 
+    public function test_ing_cash_withdrawals_set_a_default_without_overriding_rules_or_reimports(): void
+    {
+        Sanctum::actingAs($this->user('owner'));
+        $category = FinanceCategory::where('name', FinanceCategory::CASH_WITHDRAWALS)->firstOrFail();
+        $override = FinanceCategory::create(['name' => 'Manual', 'icon' => 'tag', 'color' => '#27806A']);
+        $this->postJson('/api/finance/classification-rules', [
+            'provider' => 'ing', 'direction' => 'outgoing', 'counterparty' => 'ATM Override',
+            'tx_type' => 'debit', 'category_id' => null,
+        ])->assertCreated();
+        $csv = <<<'CSV'
+            ,Data,,,Detalii tranzactie,,,Debit,,Credit
+            10 noiembrie 2026,,,Retragere numerar,,,"50,00",,,
+            ,,,Referinta: 0000000000000000000011,,,,,,
+            11 noiembrie 2026,,,Retragere numerar,,,"24,00",,,
+            ,,,Beneficiar: ATM Override,,,,,,
+            ,,,Referinta: 0000000000000000000012,,,,,,
+            12 noiembrie 2026,,,Transfer între conturile proprii,,,"3,00",,,
+            ,,,Referinta: 0000000000000000000013,,,,,,
+            CSV;
+        $this->upload($csv)->assertOk()->assertJsonPath('imported', 3)->assertJsonPath('errors', []);
+        [$cash, $rule, $transfer] = Transaction::orderBy('transaction_date')->get();
+        $this->assertSame('debit', $cash->tx_type);
+        $this->assertSame($category->id, $cash->category_id);
+        $this->assertSame('50.00', $cash->amount_ron);
+        $this->assertSame('Retragere numerar', $cash->details['original_type']);
+        $this->assertSame('debit', $rule->tx_type);
+        $this->assertNull($rule->category_id);
+        $this->assertSame('rule', $rule->classification_source);
+        $this->assertSame('transfer', $transfer->tx_type);
+        $this->assertNull($transfer->category_id);
+
+        $this->patchJson("/api/finance/transactions/{$cash->uuid}", ['category_id' => $override->id])->assertOk();
+        $this->upload($csv)->assertOk()->assertJsonPath('duplicates', 3)->assertJsonPath('imported', 0);
+        $this->assertSame($override->id, $cash->fresh()->category_id);
+        $this->assertSame('manual', $cash->fresh()->classification_source);
+        $this->assertSame('rule', $rule->fresh()->classification_source);
+        $this->assertNull($rule->fresh()->category_id);
+        $this->assertSame('transfer', $transfer->fresh()->tx_type);
+    }
+
     private function upload(?string $csv = null, string $provider = 'ing', ?int $userId = null): TestResponse
     {
         return $this->post('/api/finance/import', [

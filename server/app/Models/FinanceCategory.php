@@ -8,6 +8,8 @@ class FinanceCategory extends Model
 {
     public const EARLY_LOAN_REPAYMENTS = 'Early Loan Repayments';
 
+    public const CASH_WITHDRAWALS = 'Cash Withdrawals';
+
     public const EXPENSE_GROUPS = ['living', 'loan', 'tax', 'family', 'fee'];
 
     public const ICONS = [

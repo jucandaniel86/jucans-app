@@ -12,6 +12,15 @@ class TransactionService
 {
     private ?int $loanCategoryId = null;
 
+    private ?int $cashWithdrawalsCategoryId = null;
+
+    public static function isIngCashWithdrawal(array $data): bool
+    {
+        return $data['provider'] === 'ing'
+            && ($data['details']['original_type'] ?? null) === 'Retragere numerar'
+            && ($data['details']['direction'] ?? null) === 'outgoing';
+    }
+
     /**
      * Pass the authenticated user and a normalized row with positive decimal
      * strings or integers for monetary values. Keep transfer and exchange
@@ -24,6 +33,12 @@ class TransactionService
         $this->validateDecimal('amount', $data['amount'] ?? null, 16, 8);
         $this->validateDecimal('exchange_rate', $data['exchange_rate'] ?? null, 10, 10, nullable: true);
         $this->validateDecimal('amount_ron', $data['amount_ron'] ?? null, 14, 2, nullable: true);
+
+        if (($data['classification_source'] ?? null) !== 'rule' && self::isIngCashWithdrawal($data)) {
+            $data['tx_type'] = 'debit';
+            $data['category_id'] = $this->cashWithdrawalsCategoryId ??= FinanceCategory::query()->useWritePdo()
+                ->where('name', FinanceCategory::CASH_WITHDRAWALS)->value('id');
+        }
 
         $description = $data['details']['description'] ?? null;
         if (($data['classification_source'] ?? null) !== 'rule'

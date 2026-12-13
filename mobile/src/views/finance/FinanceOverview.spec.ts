@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/services/api'
@@ -92,7 +92,7 @@ function session() {
 }
 
 function render(pinia = session()) {
-  return mount(FinanceView, { global: { plugins: [pinia], stubs: { teleport: true } } })
+  return mount(FinanceView, { global: { plugins: [pinia], stubs: { teleport: true, RouterLink: RouterLinkStub } } })
 }
 
 const list = { data: [], links: { next: null } }
@@ -127,7 +127,7 @@ describe('Finance Overview', () => {
     })
     const view = mount(FinanceView, {
       attachTo: page,
-      global: { plugins: [session()], stubs: { teleport: true } },
+      global: { plugins: [session()], stubs: { teleport: true, RouterLink: RouterLinkStub } },
     })
 
     try {
@@ -392,7 +392,7 @@ describe('Finance Overview', () => {
     await view.get('.finance__tabs button:nth-child(3)').trigger('click')
     await flushPromises()
     expect(view.get('.finance-statistics__amount').text()).toMatch(/−15,25\s*RON/)
-    expect(view.find('.finance-statistics__bar--negative').exists()).toBe(true)
+    expect(view.find('.finance-chart-track__bar[data-tone="outlined"]').exists()).toBe(true)
     expect(view.get('.finance-comparison__row').text()).toMatch(/−15,25\s*RON/)
     expect(view.get('.finance-comparison__row').text()).toMatch(/−5,00\s*RON/)
     expect(vi.mocked(api.get).mock.calls.filter(([path]) => path.startsWith('/finance/statistics'))).toHaveLength(1)
@@ -491,9 +491,9 @@ describe('Finance Overview', () => {
     expect(chart.findAll('time').map((label) => label.attributes('datetime'))).toEqual(months)
     const [january, february] = chart.findAll('li')
     expect(january!.text()).toMatch(/0,00\s+RON/)
-    expect(january!.find('.finance-statistics__bar').exists()).toBe(true)
+    expect(january!.find('.finance-chart-track__bar').exists()).toBe(true)
     expect(february!.text()).toContain('Fără date')
-    expect(february!.find('.finance-statistics__bar').exists()).toBe(false)
+    expect(february!.find('.finance-chart-track__bar').exists()).toBe(false)
     const selected = chart.get('[aria-current="date"]')
     expect(selected.get('time').attributes('datetime')).toBe('2026-12')
     expect(selected.text()).toMatch(/150,50\s+RON/)
@@ -794,6 +794,18 @@ describe('Finance Overview', () => {
     view.unmount()
   })
 
+  it('shows cash withdrawals as unavailable with an older statistics response', async () => {
+    const view = render()
+    await flushPromises()
+    const card = view.get('[data-metric="cash_withdrawals"]')
+    expect(card.text()).toContain('Retrageri numerar')
+    expect(card.get('strong').text()).toBe('—')
+    expect(card.attributes('disabled')).toBeDefined()
+    await card.trigger('click')
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('/finance/statistics?month=2026-12')
+    view.unmount()
+  })
+
   it('drills down from each Overview KPI with the selected month and one transaction request', async () => {
     vi.mocked(api.get).mockImplementation(async (path) =>
       path.startsWith('/finance/statistics?')
@@ -806,6 +818,7 @@ describe('Finance Overview', () => {
               other_income: '200.00',
               unclassified_income: '550.00',
               incoming_family_transfers: '20.00',
+              cash_withdrawals: '125.50',
               total_inflows: '2020.00',
             },
           }
@@ -829,11 +842,15 @@ describe('Finance Overview', () => {
       'bank_fees',
       'early_loan_repayments',
       'unclassified_expenses',
+      'cash_withdrawals',
       'incoming_family_transfers',
       'total_expenses',
       'total_outflow',
     ]
     expect(view.findAll('.finance-overview button[data-metric]')).toHaveLength(metrics.length)
+    const cashCard = view.get('[aria-label="Alte ieșiri"] [data-metric="cash_withdrawals"]')
+    expect(cashCard.text()).toContain('Retrageri numerar')
+    expect(cashCard.get('strong').text()).toBe('125,50 RON')
 
     for (const metric of metrics) {
       const before = vi.mocked(api.get).mock.calls.length
@@ -843,6 +860,9 @@ describe('Finance Overview', () => {
       await flushPromises()
       expect(view.get('.finance__tabs button[aria-pressed=true]').text()).toBe('Transactions')
       expect(view.find('.finance__summary-filter').exists()).toBe(true)
+      if (metric === 'cash_withdrawals') {
+        expect(view.get('.finance__summary-filter').text()).toContain('Retrageri numerar')
+      }
       expect(view.find('.finance__filters').exists()).toBe(false)
       expect(api.get).toHaveBeenCalledTimes(before + 1)
       expect(api.get).toHaveBeenLastCalledWith(

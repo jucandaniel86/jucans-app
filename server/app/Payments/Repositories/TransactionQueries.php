@@ -32,7 +32,7 @@ class TransactionQueries
     public const SUMMARY_METRICS = [
         'income', ...self::INCOME_FIELDS, 'incoming_family_transfers', ...self::TOTAL_EXPENSE_FIELDS,
         'loan_repayments', 'family_transfers', 'total_expenses', 'total_outflow', 'unclassified_refunds',
-        'category_expenses', 'merchant_expenses',
+        'category_expenses', 'merchant_expenses', 'cash_withdrawals',
     ];
 
     /**
@@ -84,7 +84,8 @@ class TransactionQueries
                 'income' => self::INCOME_FIELDS,
                 'loan_repayments' => self::LOAN_FIELDS,
                 'total_expenses' => self::TOTAL_EXPENSE_FIELDS,
-                'total_outflow', 'category_expenses' => self::OUTFLOW_FIELDS,
+                'total_outflow' => [...self::OUTFLOW_FIELDS, 'cash_withdrawals'],
+                'category_expenses' => self::OUTFLOW_FIELDS,
                 default => [$summaryMetric],
             };
             $this->summaryTransactions($query)->select('transactions.*')
@@ -120,6 +121,15 @@ class TransactionQueries
             ->groupByRaw($month)
             ->groupBy('transactions.tx_type', 'category.id', 'category.name', 'category.icon', 'category.color', 'category.expense_group', 'summary_field')
             ->toBase()->get();
+    }
+
+    public function monthsWithTransactions(User $user, string $from, string $until): Collection
+    {
+        $month = 'SUBSTR(transactions.transaction_date, 1, 7)';
+
+        return $this->statisticsTransactions($user, $from, $until)
+            ->distinct()->selectRaw("{$month} as month")
+            ->toBase()->pluck('month');
     }
 
     public function merchantStatistics(User $user, string $from, string $until): Collection
@@ -179,6 +189,7 @@ class TransactionQueries
     private function summaryFieldSql(): string
     {
         $earlyLoanCategory = FinanceCategory::EARLY_LOAN_REPAYMENTS;
+        $cashWithdrawals = FinanceCategory::CASH_WITHDRAWALS;
         $debitCases = '';
         foreach (self::EXPENSE_FIELDS as $group => $field) {
             $fieldSql = $group === 'loan'
@@ -199,9 +210,13 @@ class TransactionQueries
                 ELSE 'unclassified_income'
             END
             WHEN 'fee' THEN 'bank_fees'
-            WHEN 'debit' THEN CASE category.expense_group{$debitCases} ELSE 'unclassified_expenses' END
+            WHEN 'debit' THEN CASE
+                WHEN category.name = '{$cashWithdrawals}' THEN 'cash_withdrawals'
+                ELSE CASE category.expense_group{$debitCases} ELSE 'unclassified_expenses' END
+            END
             WHEN 'refund' THEN CASE
                 WHEN category.is_income THEN 'unclassified_refunds'
+                WHEN category.name = '{$cashWithdrawals}' THEN 'cash_withdrawals'
                 ELSE CASE category.expense_group{$debitCases} ELSE 'unclassified_refunds' END
             END
         END";

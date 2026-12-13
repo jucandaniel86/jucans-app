@@ -12,21 +12,18 @@ use Illuminate\Support\Collection;
 
 class FinanceStatisticsService
 {
+    private const MONTHS_IN_HISTORY = 12;
+
     public function __construct(private readonly TransactionQueries $queries) {}
 
     public function getStatistics(User $user, string $month): array
     {
         $selected = CarbonImmutable::createFromFormat('!Y-m', $month, 'UTC');
         $previous = $selected->subMonth();
-        $first = $selected->subMonths(11);
-        $until = $selected->addMonth()->toDateTimeString();
-
-        $monthlyRows = $this->queries->monthlyStatistics($user, $first->toDateTimeString(), $until)->groupBy('month');
-        $trend = [];
-        for ($date = $first; $date <= $selected; $date = $date->addMonth()) {
-            $key = $date->format('Y-m');
-            $trend[$key] = ['month' => $key] + $this->summarizeMonth($monthlyRows->get($key, collect()));
-        }
+        $first = $selected->subMonths(self::MONTHS_IN_HISTORY - 1);
+        $end = $selected->addMonth();
+        $until = $end->toDateTimeString();
+        $trend = $this->monthlyTrend($user, $first, $end);
 
         $current = $trend[$month];
         $prior = $trend[$previous->format('Y-m')];
@@ -42,12 +39,54 @@ class FinanceStatisticsService
         ];
     }
 
+    public function getHistory(User $user, string $month): array
+    {
+        $selected = CarbonImmutable::createFromFormat('!Y-m', $month, 'UTC');
+        $first = $selected->subMonths(self::MONTHS_IN_HISTORY - 1);
+        $end = $selected->addMonth();
+        $currentMonth = CarbonImmutable::now('UTC')->format('Y-m');
+        $trend = $this->monthlyTrend($user, $first, $end);
+        $recordedMonths = $this->queries
+            ->monthsWithTransactions($user, $first->toDateTimeString(), $end->toDateTimeString())
+            ->flip();
+
+        $months = [];
+        foreach ($trend as $key => $entry) {
+            $months[] = [
+                'month' => $key,
+                'is_incomplete' => $key >= $currentMonth,
+                'has_transactions' => $recordedMonths->has($key),
+                'summary' => $entry['summary'],
+                'categories' => array_values(array_filter(
+                    $entry['categories'],
+                    fn (array $category) => $category['expense_group'] === 'living',
+                )),
+            ];
+        }
+
+        return ['months' => $months];
+    }
+
+    private function monthlyTrend(User $user, CarbonImmutable $first, CarbonImmutable $end): array
+    {
+        $monthlyRows = $this->queries
+            ->monthlyStatistics($user, $first->toDateTimeString(), $end->toDateTimeString())
+            ->groupBy('month');
+        $trend = [];
+        for ($date = $first; $date < $end; $date = $date->addMonth()) {
+            $key = $date->format('Y-m');
+            $trend[$key] = ['month' => $key] + $this->summarizeMonth($monthlyRows->get($key, collect()));
+        }
+
+        return $trend;
+    }
+
     private function summarizeMonth(Collection $rows): array
     {
         $summary = array_fill_keys([
             'income', ...TransactionQueries::INCOME_FIELDS, 'incoming_family_transfers',
             ...array_values(TransactionQueries::EXPENSE_FIELDS),
-            'unclassified_expenses', ...TransactionQueries::LOAN_FIELDS, 'unclassified_refunds',
+            'unclassified_expenses', ...TransactionQueries::LOAN_FIELDS, 'unclassified_refunds', 'cash_withdrawals',
         ], BigDecimal::zero());
         $categories = [];
 
@@ -60,6 +99,10 @@ class FinanceStatisticsService
                 continue;
             }
             $summary[$field] = $summary[$field]->plus($amount);
+
+            if ($field === 'cash_withdrawals') {
+                continue;
+            }
 
             // A fee in a non-fee category stays in the fee summary without inflating that category.
             if ($row->id === null || $row->tx_type === 'credit' || ($row->tx_type === 'fee' && $row->expense_group !== 'fee')) {
@@ -91,7 +134,7 @@ class FinanceStatisticsService
             fn (BigDecimal $total, string $field) => $total->plus($summary[$field]),
             BigDecimal::zero(),
         );
-        $summary['total_outflow'] = $summary['total_expenses']->plus($summary['family_transfers']);
+        $summary['total_outflow'] = $summary['total_expenses']->plus($summary['family_transfers'])->plus($summary['cash_withdrawals']);
         $summary['total_inflows'] = $summary['income']->plus($summary['incoming_family_transfers'])
             ->plus($summary['unclassified_refunds']);
         $summary['monthly_surplus'] = $summary['total_inflows']->minus($summary['total_outflow']);

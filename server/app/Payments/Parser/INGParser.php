@@ -359,6 +359,7 @@
 			return match (true) {
 				!$outgoing && $label === 'cumparare pos corectie' => 'refund',
 				str_starts_with($label, 'schimb valutar') => 'exchange',
+				$outgoing && $label === 'retragere numerar' => 'debit',
 				str_starts_with($label, 'retragere numerar'),
 					preg_match('/\btransfer (?:intre |in |din |catre )?contur(?:i|ile) proprii\b/', $label) === 1 => 'transfer',
 				str_starts_with($label, 'comision'), str_starts_with($label, 'taxa bancara') => 'fee',

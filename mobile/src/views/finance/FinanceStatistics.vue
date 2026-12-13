@@ -4,6 +4,7 @@ import type { FinanceStatisticsCategory, FinanceStatisticsMerchant } from '@/ser
 import { useFinanceStatisticsStore } from '@/stores/financeStatistics'
 import FinanceMerchantAnalysis from './FinanceMerchantAnalysis.vue'
 import FinanceMonthlyComparison from './FinanceMonthlyComparison.vue'
+import FinanceChartTrack from './FinanceChartTrack.vue'
 import { formatRon, roundDivision, toCents } from './financeMoney'
 
 type Category = Pick<FinanceStatisticsCategory, 'id' | 'name'>
@@ -162,14 +163,10 @@ function openMonth(month: string) {
       >
         <button type="button" class="finance-statistics__link" @click="openMonth(row.month)">
           <time :datetime="row.month">{{ row.label }}</time>
-          <span class="finance-statistics__track" aria-hidden="true">
-            <span
-              v-if="row.value !== null"
-              class="finance-statistics__bar"
-              :class="{ 'finance-statistics__bar--negative': row.value < 0 }"
-              :style="{ width: `${maximum ? (Math.abs(row.value) / maximum) * 100 : 0}%` }"
-            />
-          </span>
+          <FinanceChartTrack
+            :fill="row.value === null ? null : maximum ? (Math.abs(row.value) / maximum) * 100 : 0"
+            :tone="row.value !== null && row.value < 0 ? 'outlined' : row.month === month ? 'accent' : 'muted'"
+          />
           <span
             class="finance-statistics__amount"
             :class="{ 'finance-statistics__amount--missing': row.value === null }"
@@ -310,29 +307,6 @@ function openMonth(month: string) {
   border-radius: var(--finance-radius);
   background: var(--finance-surface);
   font-weight: 600;
-}
-
-.finance-statistics__track {
-  height: 8px;
-  border-radius: 2px;
-  background: var(--finance-separator);
-}
-
-.finance-statistics__bar {
-  display: block;
-  min-width: 2px;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--finance-muted);
-}
-
-[aria-current='date'] .finance-statistics__bar {
-  background: var(--finance-accent);
-}
-
-.finance-statistics__chart .finance-statistics__bar--negative {
-  background: transparent;
-  border: 1px solid var(--finance-credit);
 }
 
 .finance-statistics__amount {

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
@@ -45,7 +45,7 @@ async function render(router?: Router) {
   const view = mount(FinanceView, {
     global: {
       plugins: router ? [createPinia(), router] : [createPinia()],
-      stubs: { teleport: true },
+      stubs: { teleport: true, RouterLink: router ? false : RouterLinkStub },
     },
   })
   await view.get('.finance__tabs button:nth-child(2)').trigger('click')
@@ -79,6 +79,7 @@ describe('Finance', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/finance', component: { template: '<div />' } },
+        { path: '/finance/history', name: 'finance-history', component: { template: '<div />' } },
         {
           path: '/shopping-lists/:id',
           name: 'shopping-list-detail',
@@ -196,6 +197,36 @@ describe('Finance', () => {
       view.unmount()
     },
   )
+
+  it('assigns the Cash Withdrawals category through the existing transaction editor', async () => {
+    const withdrawal = row({ details: { direction: 'outgoing', original_type: 'Retragere numerar' } })
+    const category = { id: 21, name: 'Cash Withdrawals', icon: 'tag', color: '#657389' }
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ data: [withdrawal], links: { next: null } })
+      .mockResolvedValueOnce({ categories: [category], merchants: [] })
+    vi.mocked(api.patch).mockResolvedValueOnce({
+      data: { ...withdrawal, category_id: category.id, category },
+    })
+
+    const view = await render()
+    await flushPromises()
+    await view.get('.finance__row-action').trigger('click')
+    await view.get('.finance-dialog__menu button:nth-child(2)').trigger('click')
+    await view.get('.finance-dialog__catalog').trigger('click')
+    await flushPromises()
+    const form = () => view.get('.finance-dialog__form')
+    await form().findAll('select')[1]!.setValue(String(category.id))
+    await form().trigger('submit')
+    await flushPromises()
+
+    expect(api.patch).toHaveBeenCalledExactlyOnceWith('/finance/transactions/first', {
+      category_id: category.id,
+    })
+    expect(view.get('.finance__detail').text()).toContain('Cash Withdrawals')
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.post).not.toHaveBeenCalled()
+    view.unmount()
+  })
 
   it('classifies a card credit as a refund with an expense category and merchant', async () => {
     const credit = row({ tx_type: 'credit', details: { direction: 'incoming', original_type: 'Incasare via card' } })
