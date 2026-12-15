@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import AppModal from '@/components/app/AppModal.vue'
 import { ApiError } from '@/services/api'
 import { useFinanceStatisticsStore } from '@/stores/financeStatistics'
 import { useNotificationStore } from '@/stores/notifications'
 import FinanceOverview from './FinanceOverview.vue'
+import FinanceHistoryView from './FinanceHistoryView.vue'
 import FinanceMonthNavigator from './FinanceMonthNavigator.vue'
+import FinanceSimulator from './FinanceSimulator.vue'
 import FinanceStatistics from './FinanceStatistics.vue'
 import FinanceTransactionDetails from './FinanceTransactionDetails.vue'
 import FinanceRuleHistoryPreview from './FinanceRuleHistoryPreview.vue'
 import { categoryIcons } from './categoryIcons'
 import { financeMonth } from './financeMonth'
+import type { SimulatorBudget } from './financeSimulatorBudget'
+import { useFinanceHistory } from './useFinanceHistory'
 import {
   classifyTransactions,
   createFinanceClassificationRule,
@@ -36,14 +39,16 @@ import {
 const props = defineProps<{ initialMonth?: string }>()
 const month = ref(financeMonth(props.initialMonth))
 const monthKey = computed(() => month.value.toISOString().slice(0, 7))
-const historyLocation = computed(() => ({ name: 'finance-history', query: { month: monthKey.value } }))
 const tabs = [
   { id: 'overview', label: 'Overview' },
   { id: 'transactions', label: 'Transactions' },
   { id: 'statistics', label: 'Statistics' },
+  { id: 'history', label: 'History' },
 ] as const
 const tab = ref<(typeof tabs)[number]['id']>('overview')
 const statisticsOpened = ref(false)
+const historyOpened = ref(false)
+const historyRevision = ref(0)
 const categoryFilter = ref<Pick<FinanceStatisticsCategory, 'id' | 'name'> | null>(null)
 const merchantFilter = ref<Pick<FinanceStatisticsMerchant, 'id' | 'name'> | null>(null)
 const summaryFilter = ref<{ key: FinanceSummaryMetric; name: string } | null>(null)
@@ -73,7 +78,34 @@ const providerInput = ref<HTMLSelectElement>()
 const notifications = useNotificationStore()
 
 const activeRow = ref<FinanceTransaction | null>(null)
-const dialog = ref<'finance-menu' | 'menu' | 'details' | 'edit' | 'rule-history' | null>(null)
+const dialog = ref<'finance-menu' | 'menu' | 'details' | 'edit' | 'rule-history' | 'simulator' | null>(null)
+const simulatorContent = ref<HTMLElement>()
+const currentMonth = financeMonth()
+const simulatorObjective = reactive({
+  name: '',
+  amount: '',
+  currency: 'RON' as 'RON' | 'EUR',
+  duration: '6',
+  startMonth: new Date(Date.UTC(currentMonth.getUTCFullYear(), currentMonth.getUTCMonth() + 1, 1))
+    .toISOString()
+    .slice(0, 7),
+})
+const simulatorBudget = ref<SimulatorBudget>({
+  period: 3,
+  inflows: null,
+  outflows: null,
+  exchangeRate: '',
+})
+const {
+  entry: historyEntry,
+  referenceEntry,
+  retry: retryHistory,
+} = useFinanceHistory({
+  month: () => monthKey.value,
+  active: () => tab.value === 'history' || dialog.value === 'simulator',
+  revision: () => historyRevision.value,
+  referencePeriod: () => (dialog.value === 'simulator' ? simulatorBudget.value.period : undefined),
+})
 const actionError = ref('')
 const loadingDetails = ref(false)
 const saving = ref(false)
@@ -105,6 +137,7 @@ const dialogTitle = computed(() => {
   if (dialog.value === 'edit') return 'Editează tranzacția'
   if (dialog.value === 'rule-history') return 'Previzualizare tranzacții istorice'
   if (dialog.value === 'finance-menu') return 'Opțiuni Finance'
+  if (dialog.value === 'simulator') return 'Simulator'
   return 'Acțiuni tranzacție'
 })
 
@@ -200,7 +233,13 @@ function refreshTransactions() {
 function selectTab(selected: typeof tab.value) {
   tab.value = selected
   if (selected === 'statistics') statisticsOpened.value = true
+  if (selected === 'history') historyOpened.value = true
   if (selected === 'transactions' && !transactionsReady.value && !loading.value) void loadPage()
+}
+
+function invalidateFinanceStatistics(...months: string[]) {
+  statistics.invalidate(...months)
+  historyRevision.value++
 }
 
 function openTransactions(
@@ -438,13 +477,23 @@ function openFinanceMenu(event: MouseEvent) {
   dialog.value = 'finance-menu'
 }
 
+async function openSimulator(event: MouseEvent) {
+  menuTrigger = event.currentTarget as HTMLButtonElement
+  dialog.value = 'simulator'
+  await nextTick()
+  simulatorContent.value
+    ?.closest('.modal')
+    ?.querySelector<HTMLButtonElement>('.modal-close')
+    ?.focus()
+}
+
 async function runClassification() {
   if (classifying.value) return
   closeDialog()
   classifying.value = true
   try {
     const result = await classifyTransactions()
-    if (result.classified > 0) statistics.invalidate()
+    if (result.classified > 0) invalidateFinanceStatistics()
     if (!mounted) return
     notifications.success(
       `Clasificate: ${result.classified}. Rămase neclasificate: ${result.remaining}.`,
@@ -496,10 +545,10 @@ function applyRowChange(uuid: string, changed?: FinanceTransaction) {
 
 function finishEdit(updated = 0) {
   if (updated > 0) {
-    statistics.invalidate()
+    invalidateFinanceStatistics()
     notifications.success(`Tranzacții istorice actualizate: ${updated}.`)
   } else if (changedEditMonths.size) {
-    statistics.invalidate(...changedEditMonths)
+    invalidateFinanceStatistics(...changedEditMonths)
   }
   if (updated > 0 || editNeedsRelisting) refreshTransactions()
   changedEditMonths.clear()
@@ -600,7 +649,7 @@ async function confirmDelete() {
 
   try {
     await deleteTransaction(row.uuid)
-    statistics.invalidate(row.transaction_date.slice(0, 7))
+    invalidateFinanceStatistics(row.transaction_date.slice(0, 7))
     applyRowChange(row.uuid)
   } catch (error) {
     notifications.apiError(error, 'Nu am putut șterge tranzacția.')
@@ -636,7 +685,7 @@ async function submitImport() {
 
   try {
     const result = await importTransactions(provider.value, file.value)
-    if (result.imported > 0) statistics.invalidate()
+    if (result.imported > 0) invalidateFinanceStatistics()
     if (!mounted) return
     summary.value = result
     if (result.latest_imported_month) {
@@ -701,18 +750,22 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="finance">
-    <header class="finance__header finance__header--with-history">
-      <div class="finance__title">
-        <h1>Finance</h1>
-        <RouterLink class="finance__history-link" :to="historyLocation">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M3 12a9 9 0 1 1 2.6 6.4M3 4v8h8m1-5v5l3 2" />
-          </svg>
-          History
-        </RouterLink>
-      </div>
+    <header class="finance__header finance__header--main">
+      <h1>Finance</h1>
       <FinanceMonthNavigator :month="month" @change="changeMonth" />
       <div class="finance__header-actions">
+        <button
+          class="finance__icon-button finance__simulator-button"
+          type="button"
+          aria-label="Simulator"
+          aria-haspopup="dialog"
+          @click="openSimulator"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="3" width="14" height="18" rx="2" />
+            <path d="M8 7h8m-8 5h1m6 0h1m-8 4h1m6 0h1" />
+          </svg>
+        </button>
         <button
           ref="importButton"
           class="finance__icon-button finance__import-button"
@@ -912,22 +965,39 @@ onBeforeUnmount(() => {
         @merchant-transactions="openTransactions(null, $event)"
       />
     </div>
+    <FinanceHistoryView
+      v-if="historyOpened"
+      v-show="tab === 'history'"
+      :selected-month="monthKey"
+      :history="historyEntry"
+      @retry="retryHistory()"
+    />
 
     <AppModal :model-value="dialog !== null" :title="dialogTitle" @update:model-value="closeDialog">
-      <div v-if="dialog === 'finance-menu'" class="finance-dialog finance-dialog__menu">
+      <div
+        v-if="dialog === 'simulator'"
+        ref="simulatorContent"
+        class="finance-dialog finance-simulator"
+      >
+        <FinanceSimulator
+          v-model:name="simulatorObjective.name"
+          v-model:amount="simulatorObjective.amount"
+          v-model:currency="simulatorObjective.currency"
+          v-model:duration="simulatorObjective.duration"
+          v-model:start-month="simulatorObjective.startMonth"
+          v-model:budget="simulatorBudget"
+          :history="referenceEntry"
+          :selected-month="monthKey"
+          @retry-history="retryHistory(true)"
+        />
+      </div>
+      <div v-else-if="dialog === 'finance-menu'" class="finance-dialog finance-dialog__menu">
         <button type="button" class="finance__action" @click="runClassification">
           Clasifică tranzacțiile
         </button>
         <button type="button" class="finance__action" @click="dialog = 'rule-history'">
           Aplică regulile de clasificare
         </button>
-        <RouterLink
-          class="finance__action finance-dialog__link"
-          :to="historyLocation"
-          @click="closeDialog"
-        >
-          History
-        </RouterLink>
       </div>
       <div v-else-if="dialog === 'menu'" class="finance-dialog finance-dialog__menu">
         <button type="button" class="finance__action" @click="openDetails">Vezi detalii</button>

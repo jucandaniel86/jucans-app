@@ -1,20 +1,26 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import {
-  getFinanceHistory,
-  type FinanceHistory,
-  type FinanceStatisticsSummary,
-} from '@/services/financeApi'
-import { useAuthStore } from '@/stores/auth'
+import type { FinanceStatisticsSummary } from '@/services/financeApi'
 import FinanceHistoryAnalytics from './FinanceHistoryAnalytics.vue'
 import FinanceMonthNavigator from './FinanceMonthNavigator.vue'
 import { financeMonth } from './financeMonth'
 import { formatRon, toCents } from './financeMoney'
+import { useFinanceHistory, type HistoryEntry } from './useFinanceHistory'
 
-const props = defineProps<{ initialMonth?: string }>()
+const props = withDefaults(
+  defineProps<{
+    initialMonth?: string
+    selectedMonth?: string
+    active?: boolean
+    revision?: number
+    history?: HistoryEntry
+  }>(),
+  { active: true },
+)
 const month = ref(financeMonth(props.initialMonth))
-const monthKey = computed(() => month.value.toISOString().slice(0, 7))
+const monthKey = computed(() => props.selectedMonth ?? month.value.toISOString().slice(0, 7))
+const embedded = computed(() => props.selectedMonth !== undefined)
 const returnMonth = monthKey.value
 const historyPage = ref<HTMLElement | null>(null)
 const activeTab = ref<'analysis' | 'monthly'>('analysis')
@@ -22,14 +28,18 @@ const period = ref(3)
 const stickyTop = ref(0)
 let appHeader: HTMLElement | null = null
 let headerObserver: ResizeObserver | undefined
-const auth = useAuthStore()
-const retry = ref(0)
-const cache = new Map<string, FinanceHistory>()
-const entry = shallowRef<
-  { status: 'loading' } | { status: 'error' } | { status: 'ready'; data: FinanceHistory }
->({
-  status: 'loading',
+const emit = defineEmits<{ retry: [] }>()
+const standalone = useFinanceHistory({
+  month: () => monthKey.value,
+  active: () => props.history === undefined && props.active,
+  revision: () => props.revision,
 })
+const entry = computed(() => props.history ?? standalone.entry.value)
+
+function retry() {
+  if (props.history) emit('retry')
+  else standalone.retry()
+}
 
 const monthFormat = new Intl.DateTimeFormat('ro-RO', {
   month: 'long',
@@ -94,39 +104,11 @@ onUnmounted(() => {
   window.removeEventListener('resize', measureHeader)
   headerObserver?.disconnect()
 })
-
-watch(
-  [monthKey, retry, () => auth.user?.id, () => auth.sessionRevision],
-  async ([selected, , userId, session], previous, onCleanup) => {
-    if (userId !== previous?.[2] || session !== previous?.[3]) cache.clear()
-    const cached = cache.get(selected)
-    if (cached) {
-      entry.value = { status: 'ready', data: cached }
-      return
-    }
-
-    entry.value = { status: 'loading' }
-    if (!userId) return
-
-    const request = new AbortController()
-    onCleanup(() => request.abort())
-    try {
-      const data = await getFinanceHistory(selected, request.signal)
-      if (request.signal.aborted) return
-      if (!Array.isArray(data?.months)) throw new Error('Invalid Finance History response')
-      cache.set(selected, data)
-      entry.value = { status: 'ready', data }
-    } catch {
-      if (!request.signal.aborted) entry.value = { status: 'error' }
-    }
-  },
-  { immediate: true },
-)
 </script>
 
 <template>
-  <section ref="historyPage" class="finance finance-history">
-    <header class="finance__header finance-history__header">
+  <section ref="historyPage" class="finance-history" :class="{ finance: !embedded }">
+    <header v-if="!embedded" class="finance__header finance-history__header">
       <RouterLink
         class="finance__icon-button"
         :to="{ name: 'finance', query: { month: returnMonth } }"
@@ -165,7 +147,7 @@ watch(
       <p v-if="entry.status === 'loading'" class="finance__status" role="status">Se încarcă…</p>
       <div v-else-if="entry.status === 'error'" class="finance__status finance__status--error">
         <p role="alert">Nu am putut încărca istoricul Finance.</p>
-        <button class="finance__action" type="button" @click="retry++">Încearcă din nou</button>
+        <button class="finance__action" type="button" @click="retry">Încearcă din nou</button>
       </div>
       <p v-else-if="!months.length" class="finance__status">
         Nu există date disponibile în istoric.

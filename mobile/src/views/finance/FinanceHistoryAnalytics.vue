@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { FinanceHistory } from '@/services/financeApi'
 import FinanceChartTrack from './FinanceChartTrack.vue'
+import { completedHistoryMonths } from './financeHistoryMonths'
 import { financeMonth } from './financeMonth'
 import { formatRon, roundDivision, toCents } from './financeMoney'
 
@@ -42,26 +43,15 @@ const chartMetrics = [
   },
 ] as const
 
-const timeline = computed(() => {
-  const completed = props.months
-    .filter((item) => item.month <= props.selectedMonth && !item.is_incomplete)
-    .sort((a, b) => a.month.localeCompare(b.month))
-  const end = completed.at(-1)?.month
-  if (!end) return []
-
-  const byMonth = new Map(completed.map((item) => [item.month, item]))
-  return Array.from({ length: period.value }, (_, index) => {
-    const date = financeMonth(end)
-    date.setUTCMonth(date.getUTCMonth() - period.value + 1 + index)
-    const month = date.toISOString().slice(0, 7)
-    const item = byMonth.get(month)
-    return {
+const timeline = computed(() =>
+  completedHistoryMonths(props.months, props.selectedMonth, period.value).map(
+    ({ month, recorded }) => ({
       month,
-      label: monthFormat.format(date),
-      summary: item?.has_transactions ? item.summary : null,
-    }
-  })
-})
+      label: monthFormat.format(financeMonth(month)),
+      summary: recorded?.summary ?? null,
+    }),
+  ),
+)
 
 const recorded = computed(() => timeline.value.flatMap(({ summary }) => (summary ? [summary] : [])))
 const summary = computed(() =>

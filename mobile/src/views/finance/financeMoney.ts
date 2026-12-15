@@ -1,4 +1,5 @@
 const ronFormat = new Intl.NumberFormat('ro-RO', { style: 'currency', currency: 'RON' })
+const eurFormat = new Intl.NumberFormat('ro-RO', { style: 'currency', currency: 'EUR' })
 
 export function toCents(amount: string) {
   const negative = amount.startsWith('-')
@@ -8,9 +9,13 @@ export function toCents(amount: string) {
 }
 
 export function formatRon(cents: bigint) {
+  return formatCurrency(cents, 'RON')
+}
+
+export function formatCurrency(cents: bigint, currency: 'RON' | 'EUR') {
   const magnitude = cents < 0n ? -cents : cents
   const fraction = (magnitude % 100n).toString().padStart(2, '0')
-  const amount = ronFormat
+  const amount = (currency === 'EUR' ? eurFormat : ronFormat)
     .formatToParts(magnitude / 100n)
     .map((part) => (part.type === 'fraction' ? fraction : part.value))
     .join('')

@@ -8,6 +8,7 @@ import type { FinanceHistory } from '@/services/financeApi'
 import { useAuthStore } from '@/stores/auth'
 import FinanceHistoryView from './FinanceHistoryView.vue'
 import FinanceView from './FinanceView.vue'
+import { historicalBudget } from './financeSimulatorBudget'
 
 vi.mock('@/services/api', () => ({
   api: { get: vi.fn() },
@@ -74,7 +75,7 @@ describe('Finance History', () => {
 
   afterEach(() => vi.useRealTimers())
 
-  it.each(['header', 'overflow'])('opens History from the %s using the selected month and returns to Finance', async (source) => {
+  it('supports direct History routes and returns to the selected Finance month', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -95,41 +96,222 @@ describe('Finance History', () => {
     vi.mocked(api.get).mockImplementation(async (path) =>
       path.startsWith('/finance/history?') ? { months: [historyMonth('2026-11')] } : null,
     )
-    await router.push('/finance')
+    await router.push('/finance/history?month=2026-11')
     const view = mount(RouterView, {
       global: { plugins: [session(), router], stubs: { teleport: true } },
     })
     await flushPromises()
-    const historyCalls = () =>
-      vi.mocked(api.get).mock.calls.filter(([path]) => path.startsWith('/finance/history?'))
-    await view.get('[aria-label="Luna anterioară"]').trigger('click')
-    await view.get('[aria-label="Opțiuni Finance"]').trigger('click')
-    expect(historyCalls()).toHaveLength(0)
-    const headerLink = view.get('.finance__title a')
-    const overflowLink = view.get('.finance-dialog__menu a')
-    expect(view.get('.finance__title h1').text()).toBe('Finance')
-    expect(headerLink.get('svg').attributes('aria-hidden')).toBe('true')
-    expect(headerLink.text()).toBe('History')
-    expect(overflowLink.text()).toBe('History')
-    expect(headerLink.attributes('href')).toBe('/finance/history?month=2026-11')
-    expect(overflowLink.attributes('href')).toBe(headerLink.attributes('href'))
-    if (source === 'header') await view.get('.modal-header button').trigger('click')
-    await (source === 'header' ? headerLink : overflowLink).trigger('click')
-    await flushPromises()
-
-    expect(router.currentRoute.value.name).toBe('finance-history')
-    expect(historyCalls()).toEqual([['/finance/history?month=2026-11', expect.anything()]])
+    expect(api.get).toHaveBeenCalledExactlyOnceWith(
+      '/finance/history?month=2026-11',
+      expect.anything(),
+    )
     await view.get('[aria-label="Înapoi la Finance"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/finance?month=2026-11')
     expect(view.get('.finance__month').text()).toContain('nov.')
-    expect(view.findAll('.finance__tabs button').map((item) => item.text())).toEqual([
+    view.unmount()
+  })
+
+  it('loads the History tab lazily and keeps its selection and pending request across tab changes', async () => {
+    let finish!: (data: FinanceHistory) => void
+    const pending = new Promise<FinanceHistory>((resolve) => (finish = resolve))
+    vi.mocked(api.get).mockImplementation(async (path) => {
+      if (path === '/finance/history?month=2026-11') return pending
+      if (path === '/finance/history?month=2026-10') return { months: [historyMonth('2026-10')] }
+      return null
+    })
+    const view = mount(FinanceView, { global: { plugins: [session()], stubs: { teleport: true } } })
+    const tabs = view.findAll('.finance__tabs button')
+    const requests = () =>
+      vi.mocked(api.get).mock.calls.filter(([path]) => path.startsWith('/finance/history?'))
+    expect(tabs.map((button) => button.text())).toEqual([
       'Overview',
       'Transactions',
       'Statistics',
+      'History',
     ])
-    expect(historyCalls()).toHaveLength(1)
+    expect(view.find('.finance__header a').exists()).toBe(false)
+    await view.get('[aria-label="Opțiuni Finance"]').trigger('click')
+    expect(view.get('.finance-dialog__menu').text()).not.toContain('History')
+    await view.get('.modal-close').trigger('click')
+    await view.get('[aria-label="Luna anterioară"]').trigger('click')
+    expect(requests()).toHaveLength(0)
+    await tabs[3]!.trigger('click')
+    expect(requests().map(([path]) => path)).toEqual(['/finance/history?month=2026-11'])
+    expect(view.findAll('[aria-label="Luna selectată"]')).toHaveLength(1)
+    await tabs[0]!.trigger('click')
+    await tabs[3]!.trigger('click')
+    expect(requests()).toHaveLength(1)
+    expect(requests()[0]?.[1]?.signal?.aborted).toBe(false)
+    finish({ months: [historyMonth('2026-11')] })
+    await flushPromises()
+    await view.get('[aria-label="6 luni"]').trigger('click')
+    await view.get('.finance-section-tabs button:nth-child(2)').trigger('click')
+    const panel = view.get('.finance-history').element
+    await tabs[0]!.trigger('click')
+    await view.get('[aria-label="Luna anterioară"]').trigger('click')
+    expect(requests()).toHaveLength(1)
+    await tabs[3]!.trigger('click')
+    await flushPromises()
+    expect(view.get('.finance-history').element).toBe(panel)
+    expect(view.get('.finance-history__card time').attributes('datetime')).toBe('2026-10')
+    await view.get('.finance-section-tabs button:first-child').trigger('click')
+    expect(view.get('[aria-label="6 luni"]').attributes('aria-pressed')).toBe('true')
+    await view.get('[aria-label="Luna următoare"]').trigger('click')
+    expect(requests().map(([path]) => path)).toEqual([
+      '/finance/history?month=2026-11',
+      '/finance/history?month=2026-10',
+    ])
     view.unmount()
+  })
+
+  it('refreshes invalidated History only when the tab is visible', async () => {
+    vi.mocked(api.get).mockResolvedValue({ months: [historyMonth('2026-11')] })
+    const view = mount(FinanceHistoryView, {
+      props: { selectedMonth: '2026-11', active: true, revision: 0 },
+      global: { plugins: [session()] },
+    })
+    await flushPromises()
+    await view.setProps({ active: false, revision: 1 })
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(1)
+    await view.setProps({ active: true })
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.get).toHaveBeenLastCalledWith('/finance/history?month=2026-11', expect.anything())
+    view.unmount()
+  })
+
+  it('shares History with the Simulator and preserves independent budget edits when changing the reference', async () => {
+    function recorded(month: string, inflows: string, outflows: string, early = '0.00') {
+      return historyMonth(month, {
+        has_transactions: true,
+        summary: {
+          ...zeroSummary,
+          total_inflows: inflows,
+          total_outflow: outflows,
+          early_loan_repayments: early,
+        },
+      })
+    }
+    const november = recorded('2026-11', '900.10', '580.00', '80.00')
+    const september = recorded('2026-09', '1100.10', '800.00', '100.00')
+    const july = recorded('2026-07', '400.00', '200.00')
+    const december = { ...recorded('2026-12', '80000.00', '0.00'), is_incomplete: true }
+    vi.mocked(api.get).mockImplementation(async (path) => {
+      if (path === '/finance/history?month=2026-12') {
+        return { months: [november, historyMonth('2026-10'), july, september, december] }
+      }
+      if (path === '/finance/history?month=2026-11') {
+        return { months: [historyMonth('2025-12'), july, september, november] }
+      }
+      return null
+    })
+    const view = mount(FinanceView, {
+      attachTo: document.body,
+      global: { plugins: [session()], stubs: { teleport: true } },
+    })
+    const requests = () =>
+      vi.mocked(api.get).mock.calls.filter(([path]) => path.startsWith('/finance/history?'))
+    expect(requests()).toHaveLength(0)
+    const open = () => view.get('[aria-label="Simulator"]').trigger('click')
+    await open()
+    await flushPromises()
+    const budget = () => view.get('.finance-budget')
+    const inputs = () => budget().findAll<HTMLInputElement>('input')
+    expect(budget().text()).toContain('2 din 3')
+    expect(inputs().map(({ element }) => element.value)).toEqual(['1000,10', '600,00'])
+    expect(budget().get('output').attributes('data-tone')).toBe('credit')
+    await inputs()[0]!.setValue('100')
+    await budget().get('button[aria-label="6 luni"]').trigger('click')
+    expect(budget().text()).toContain('3 din 6')
+    expect(inputs().map(({ element }) => element.value)).toEqual(['100', '466,67'])
+    expect(budget().get('output').attributes('data-tone')).toBe('negative')
+    expect(requests()).toHaveLength(1)
+
+    await view
+      .get('.finance-objective:not(.finance-budget) input[inputmode="decimal"]')
+      .setValue('300')
+    await view.get('.finance-objective__currency button:nth-child(2)').trigger('click')
+    expect(budget().findAll('output')[1]?.text()).toBe('—')
+    await inputs()[2]!.setValue('5,0123')
+    expect(budget().findAll('output')[1]?.text()).toMatch(/250,62\s*RON/)
+    await view.get('.modal-close').trigger('click')
+    await view.get('.finance__tabs button:nth-child(4)').trigger('click')
+    await flushPromises()
+    await open()
+    expect(inputs().map(({ element }) => element.value)).toEqual(['100', '466,67', '5,0123'])
+    expect(requests()).toHaveLength(1)
+
+    await budget().get('button[aria-label="12 luni"]').trigger('click')
+    await flushPromises()
+    expect(requests().map(([path]) => path)).toEqual([
+      '/finance/history?month=2026-12',
+      '/finance/history?month=2026-11',
+    ])
+    expect(budget().text()).toContain('3 din 12')
+    await budget()
+      .findAll('button')
+      .find((button) => button.text() === 'Restabilește mediile')!
+      .trigger('click')
+    expect(inputs().map(({ element }) => element.value)).toEqual(['800,07', '466,67', '5,0123'])
+    await budget().get('button[aria-label="3 luni"]').trigger('click')
+    await budget().get('button[aria-label="12 luni"]').trigger('click')
+    expect(requests()).toHaveLength(2)
+    view.unmount()
+  })
+
+  it('allows manual budgeting when the History request fails or has no recorded months', async () => {
+    vi.mocked(api.get).mockImplementation(async (path) => {
+      if (path.startsWith('/finance/history?')) throw new Error('Offline')
+      return null
+    })
+    const view = mount(FinanceView, {
+      attachTo: document.body,
+      global: { plugins: [session()], stubs: { teleport: true } },
+    })
+    await view.get('[aria-label="Simulator"]').trigger('click')
+    await flushPromises()
+    const budget = () => view.get('.finance-budget')
+    expect(budget().get('[role="alert"]').text()).toContain('nu a putut fi încărcat')
+    const inputs = () => budget().findAll<HTMLInputElement>('input')
+    await inputs()[0]!.setValue('100')
+    await view.get('.finance-budget .app-input:nth-child(2) input').setValue('100')
+    expect(budget().get('output').text()).toMatch(/0,00\s*RON/)
+
+    vi.mocked(api.get).mockResolvedValueOnce({ months: [historyMonth('2026-11')] })
+    await budget()
+      .findAll('button')
+      .find((button) => button.text() === 'Încearcă din nou')!
+      .trigger('click')
+    await flushPromises()
+    expect(budget().text()).toContain('0 din 3')
+    expect(inputs().map(({ element }) => element.value)).toEqual(['100', '100'])
+    view.unmount()
+  })
+
+  it('averages living categories over recorded months including zero activity in that category', () => {
+    const category = {
+      id: 8,
+      name: 'Alimente',
+      icon: '',
+      transaction_count: 1,
+      expense_group: 'living' as const,
+      amount_ron: '75.25',
+    }
+    const averages = historicalBudget(
+      [
+        historyMonth('2026-11', {
+          has_transactions: true,
+          categories: [category, { ...category, id: 9, expense_group: 'loan' }],
+        }),
+        historyMonth('2026-10'),
+        historyMonth('2026-09', { has_transactions: true }),
+      ],
+      '2026-11',
+      3,
+    )
+    expect(averages?.livingCategories).toEqual(new Map([[8, 3763n]]))
   })
 
   it('renders 12 months newest first and distinguishes incomplete, empty, and zero months', async () => {

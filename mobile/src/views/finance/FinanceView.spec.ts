@@ -62,6 +62,66 @@ describe('Finance', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('calculates the Simulator objective and keeps the draft after closing without making requests', async () => {
+    const view = await render()
+    await flushPromises()
+    const actions = view.get('.finance__header-actions')
+    expect(actions.findAll('button').map((button) => button.attributes('aria-label'))).toEqual([
+      'Simulator',
+      'Importă extras',
+      'Opțiuni Finance',
+    ])
+    await actions.get('[aria-label="Simulator"]').trigger('click')
+    expect(view.get('[role="dialog"][aria-label="Simulator"] .modal-header h2').text()).toBe(
+      'Simulator',
+    )
+    const form = () => view.get('.finance-simulator')
+    expect(form().get('h3').text()).toBe('Obiectiv financiar')
+    const name = () => form().get<HTMLInputElement>('input[inputmode="text"]')
+    const amount = () => form().get<HTMLInputElement>('input[inputmode="decimal"]')
+    const duration = () => form().get<HTMLInputElement>('input[inputmode="numeric"]')
+    const startMonth = () => form().get<HTMLInputElement>('input[type="month"]')
+    const monthly = () => form().get('output').text()
+    expect(duration().element.value).toBe('6')
+    expect(startMonth().element.value).toBe('2027-01')
+    expect(form().get('button[aria-pressed="true"]').text()).toBe('RON')
+    expect(monthly()).toBe('—')
+
+    await name().setValue('Vacanță')
+    await amount().setValue('100,00')
+    expect(monthly()).toMatch(/16,67\s*RON/)
+    await duration().setValue('2.5')
+    expect(duration().attributes('aria-invalid')).toBe('true')
+    expect(monthly()).toBe('—')
+    await duration().setValue('0')
+    expect(monthly()).toBe('—')
+    await duration().setValue('3')
+    await amount().setValue('-10')
+    expect(amount().attributes('aria-invalid')).toBe('true')
+    expect(monthly()).toBe('—')
+    await amount().setValue('')
+    expect(amount().attributes('aria-invalid')).toBe('false')
+    await amount().setValue('100,00')
+    await form().get('button[aria-pressed="false"]').trigger('click')
+    expect(monthly()).toMatch(/33,33\s*(EUR|€)/)
+    await startMonth().setValue('2027-03')
+    await view.get('.modal-close').trigger('click')
+    expect(view.find('.finance-simulator').exists()).toBe(false)
+    await actions.get('[aria-label="Simulator"]').trigger('click')
+    expect(name().element.value).toBe('Vacanță')
+    expect(amount().element.value).toBe('100,00')
+    expect(duration().element.value).toBe('3')
+    expect(startMonth().element.value).toBe('2027-03')
+    expect(form().get('button[aria-pressed="true"]').text()).toBe('EUR')
+    expect(monthly()).toMatch(/33,33\s*(EUR|€)/)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(view.find('.finance-simulator').exists()).toBe(false)
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(api.post).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
   it('loads shopping suggestions lazily and links, replaces and unlinks without refreshing Finance', async () => {
     const first = { id: 8, name: 'Cumpărături săptămânale', closed_at: '2026-12-10T12:00:00Z' }
     const second = { id: 21, name: 'Lista veche', closed_at: '2026-11-01T12:00:00Z' }
