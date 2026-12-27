@@ -71,9 +71,11 @@ describe('AppDrawer', () => {
       { name: 'recipes' },
       { name: 'recipe-favorites' },
     ])
-    expect(menu.findAllComponents(RouterLinkStub).slice(0, 3).map(destination)).toEqual([
+    expect(menu.findAllComponents(RouterLinkStub).slice(0, 5).map(destination)).toEqual([
       { name: 'home' },
       { name: 'projects' },
+      { name: 'notes' },
+      { name: 'finance' },
       { name: 'shopping-lists' },
     ])
     wrapper.unmount()

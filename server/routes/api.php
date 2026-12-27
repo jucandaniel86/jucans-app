@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\NoteController;
 use App\Http\Controllers\Api\ProjectCustomFieldController;
 use App\Http\Controllers\Api\ProjectCustomFieldOptionController;
 use App\Http\Controllers\Api\ProjectNoteTypeController;
@@ -45,6 +46,12 @@ use App\Http\Controllers\Api\ProjectNoteTypeFieldController;
   Route::post('/auth/login', [AuthController::class, 'login']);
 
   Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/note-categories', [NoteController::class, 'categories']);
+    Route::get('/notes', [NoteController::class, 'index']);
+    Route::post('/notes', [NoteController::class, 'store']);
+    Route::patch('/notes/{note}', [NoteController::class, 'update'])->whereNumber('note');
+    Route::delete('/notes/{note}', [NoteController::class, 'destroy'])->whereNumber('note');
+
     Route::get('/finance/transactions', [FinanceController::class, 'index']);
     Route::get('/finance/transactions/{uuid}', [FinanceController::class, 'show'])->whereUuid('uuid');
     Route::get('/finance/transactions/{uuid}/shopping-list-suggestions', [FinanceController::class, 'shoppingListSuggestions'])->whereUuid('uuid');

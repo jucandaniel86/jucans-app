@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
+import PencilIcon from '@/components/icons/pencilIcon.vue'
 import UserAvatar from '@/components/user/UserAvatar.vue'
 import { version } from '../../../package.json'
 
 defineProps<{
   username: string
   avatar: string | null
-  dailyTasksCount: number
   showShopping?: boolean
   shoppingCount?: number
 }>()
 
 defineEmits<{
   openMenu: []
+  openNote: []
 }>()
 </script>
 
@@ -36,31 +37,14 @@ defineEmits<{
       </div>
 
       <div class="app-header__actions">
-        <RouterLink
-          class="app-header__daily-tasks app-header__shortcut"
-          :to="{ name: 'home', hash: '#daily-tasks' }"
-          :aria-label="`Taskurile zilei: ${dailyTasksCount} de finalizat astăzi`"
+        <button
+          class="app-header__note app-header__shortcut"
+          type="button"
+          aria-label="Notă nouă"
+          @click="$emit('openNote')"
         >
-          <svg
-            width="22"
-            height="22"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m3 6 2 2 4-4M13 6h8m-8 6h8m-8 6h8M4 12h3m-3 6h3" />
-          </svg>
-          <span
-            v-if="dailyTasksCount"
-            class="app-header__daily-tasks-count app-header__badge"
-            aria-hidden="true"
-            >{{ dailyTasksCount }}</span
-          >
-        </RouterLink>
+          <PencilIcon width="22" height="22" />
+        </button>
         <RouterLink
           v-if="showShopping"
           class="app-header__shopping app-header__shortcut"

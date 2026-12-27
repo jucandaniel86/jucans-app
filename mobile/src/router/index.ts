@@ -52,6 +52,11 @@ const router = createRouter({
       meta: { requiresAuth: true },
       children: [
         {
+          path: 'notes',
+          name: 'notes',
+          component: () => import('@/views/NotesView.vue'),
+        },
+        {
           path: 'projects',
           name: 'projects',
           component: () => import('@/views/projects/ProjectsView.vue'),

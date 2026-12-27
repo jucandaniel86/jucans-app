@@ -10,6 +10,7 @@ export type MenuRouteName =
   | 'admin-ingredients'
   | 'admin-recipe-reviews'
   | 'meditation'
+  | 'notes'
   | 'projects'
   | 'finance'
 
@@ -50,6 +51,14 @@ export const MENU_SECTIONS: MenuSection[] = [
         id: 'projects',
         label: 'Projects',
         routeName: 'projects',
+        markerClass: 'drawer-link__mark--turquoise',
+        restricted: false,
+        soon: false,
+      },
+      {
+        id: 'notes',
+        label: 'Notes',
+        routeName: 'notes',
         markerClass: 'drawer-link__mark--turquoise',
         restricted: false,
         soon: false,

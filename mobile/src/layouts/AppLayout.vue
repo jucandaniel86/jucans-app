@@ -1,16 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 
 import AppDrawer from '@/components/app/AppDrawer.vue'
 import AppHeader from '@/components/app/AppHeader.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useActiveShoppingListStore } from '@/stores/activeShoppingList'
-import { useDailyTasksStore } from '@/stores/dailyTasks'
+import NoteEditor from '@/components/notes/NoteEditor.vue'
+import { noteEditorKey } from '@/components/notes/noteEditor'
+import type { Note } from '@/services/notesApi'
 
 const authStore = useAuthStore()
 const shopping = useActiveShoppingListStore()
-const dailyTasks = useDailyTasksStore()
+const editor = ref<{ note?: Note }>()
+const revision = ref(0)
+function openNote(note?: Note) {
+  editor.value = { note }
+}
+provide(noteEditorKey, { open: openNote, revision })
 const route = useRoute()
 const shoppingViewportHeight = ref<string>()
 const showHeaderShopping = computed(() => shopping.list?.status === 'open')
@@ -88,7 +95,7 @@ async function updateAvatar(nextAvatar: string): Promise<void> {
       <AppHeader
         :username="username"
         :avatar="avatar"
-        :daily-tasks-count="dailyTasks.todayCount"
+        @open-note="openNote()"
         :show-shopping="showHeaderShopping"
         :shopping-count="shopping.list?.unchecked_items_count ?? 0"
         @open-menu="drawerOpen = true"
@@ -106,6 +113,13 @@ async function updateAvatar(nextAvatar: string): Promise<void> {
         />
       </main>
     </div>
+
+    <NoteEditor
+      v-if="editor"
+      :note="editor.note"
+      @close="editor = undefined"
+      @saved="revision++"
+    />
 
     <AppDrawer
       :open="drawerOpen"

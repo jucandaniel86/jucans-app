@@ -21,6 +21,10 @@ class TrimStrings extends Middleware
 
     protected function transform($key, $value)
     {
+        if ($key === 'content' && request()->is('api/notes', 'api/notes/*')) {
+            return $value;
+        }
+
         $noteWrite = (request()->isMethod('POST') && preg_match('#^api/projects/[0-9]+/notes$#', request()->path()))
             || (request()->isMethod('PATCH') && preg_match('#^api/projects/[0-9]+/notes/[0-9]+$#', request()->path()));
         if ($noteWrite && preg_match('/^values\.\d+\.value$/', $key)) {

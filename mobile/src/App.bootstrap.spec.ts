@@ -13,7 +13,6 @@ import ShoppingListView from '@/views/ShoppingListView.vue'
 import ShoppingListsView from '@/views/ShoppingListsView.vue'
 import { useActiveShoppingListStore } from '@/stores/activeShoppingList'
 import { useAppBootstrapStore } from '@/stores/appBootstrap'
-import { useDailyTasksStore } from '@/stores/dailyTasks'
 import { useFoodUnitsStore } from '@/stores/foodUnits'
 import { useRecipeAuthorsStore } from '@/stores/recipeAuthors'
 import { useAuthStore } from '@/stores/auth'
@@ -257,23 +256,22 @@ it('opens the current list from the header and reuses its state in management', 
   expect(count('/shopping-lists/8')).toBe(1)
 })
 
-it('shows only today’s pending count and takes the header shortcut to the shared Home widget', async () => {
-  overrides.set(dailyTasksPath, () => json(tasksReport(4)))
+it('saves a quick note without leaving the current page', async () => {
+  overrides.set('/note-categories', () => json({ data: [] }))
+  overrides.set('/notes', () => json({ data: { id: 1 } }, 201))
   const { router, wrapper } = await start('/projects')
   await reveal()
-  expect(wrapper.get('.app-header__daily-tasks-count').text()).toBe('4')
-  await wrapper.get('.app-header__daily-tasks').trigger('click')
+  await wrapper.get('.app-header__note').trigger('click')
   await flushPromises()
-  expect(router.currentRoute.value.fullPath).toBe('/#daily-tasks')
-  expect(wrapper.get('#daily-tasks h2').text()).toBe('Taskurile zilei')
-  expect(count('/projects/daily-tasks')).toBe(1)
-
-  await router.push({ name: 'projects' })
-  overrides.set(dailyTasksPath, () => json(tasksReport()))
-  await useDailyTasksStore(pinia).refresh()
+  const editor = wrapper.get('dialog.note-editor')
+  await editor.get('textarea').setValue('   ')
+  expect(editor.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+  await editor.get('textarea').setValue('Test')
+  await editor.get('form').trigger('submit')
   await flushPromises()
-  expect(wrapper.find('.app-header__daily-tasks-count').exists()).toBe(false)
-  expect(wrapper.find('.app-header__daily-tasks').exists()).toBe(true)
+  expect(paths()).toContain('POST /notes')
+  expect(wrapper.find('dialog.note-editor').exists()).toBe(false)
+  expect(router.currentRoute.value.fullPath).toBe('/projects')
 })
 
 function deferred() {
